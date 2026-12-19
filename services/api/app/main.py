@@ -66,6 +66,10 @@ def _is_ready(deps: DependenciesStatus) -> bool:
     return deps.postgres.status == "healthy" and deps.redis.status == "healthy"
 
 
+class ConfigurationError(RuntimeError):
+    """Raised when environment-backed settings fail validation."""
+
+
 def _load_settings() -> Settings:
     """Load Settings without exposing raw input values on ValidationError."""
     try:
@@ -85,7 +89,7 @@ def _load_settings() -> Settings:
             extra={"issues": issues},
         )
         summary = ", ".join(f"{item['loc']} ({item['type']})" for item in issues)
-        raise RuntimeError(f"Invalid configuration: {summary}") from None
+        raise ConfigurationError(f"Invalid configuration: {summary}") from None
 
 
 def create_app(
@@ -164,4 +168,12 @@ def create_app(
     return application
 
 
-app = create_app()
+def _build_default_app() -> FastAPI:
+    try:
+        return create_app()
+    except ConfigurationError:
+        # Exit cleanly without a traceback for expected startup config errors.
+        raise SystemExit(1) from None
+
+
+app = _build_default_app()

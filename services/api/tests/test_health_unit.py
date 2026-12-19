@@ -7,7 +7,11 @@ or Redis connectivity. See test_health_integration.py for live Docker checks.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
+import os
+import subprocess
+import sys
 from datetime import datetime
 from pathlib import Path
 
@@ -429,3 +433,81 @@ def test_env_example_active_vars_match_compose() -> None:
     assert active_keys, ".env.example should define active Compose variables"
     for key in active_keys:
         assert f"${{{key}:-" in compose_text, f"{key} is active in .env.example but unused"
+
+
+@pytest.mark.parametrize(
+    ("env_overrides", "expected_loc", "expected_type"),
+    [
+        (
+            {"CAUSALCHAIN_DB_POOL_MIN_SIZE": "9", "CAUSALCHAIN_DB_POOL_MAX_SIZE": "2"},
+            "settings",
+            "value_error",
+        ),
+        (
+            {"CAUSALCHAIN_POSTGRES_PORT": "70000"},
+            "postgres_port",
+            "less_than_equal",
+        ),
+        (
+            {"CAUSALCHAIN_DEPENDENCY_TIMEOUT_SECONDS": "not-a-number"},
+            "dependency_timeout_seconds",
+            "float_parsing",
+        ),
+    ],
+)
+def test_uvicorn_startup_exits_cleanly_without_traceback_or_secret_leaks(
+    env_overrides: dict[str, str],
+    expected_loc: str,
+    expected_type: str,
+) -> None:
+    pg_pw = "SUBPROC_SECRET_PG_PASS"
+    dsn_pw = "SUBPROC_SECRET_DSN_PASS"
+    redis_pw = "SUBPROC_SECRET_REDIS_PASS"
+    dsn = f"postgresql://u:{dsn_pw}@db:5432/app"
+    redis_url = f"http://bad:{redis_pw}@invalid:notaport/0"
+
+    env = os.environ.copy()
+    env.update(
+        {
+            "CAUSALCHAIN_POSTGRES_PASSWORD": pg_pw,
+            "CAUSALCHAIN_POSTGRES_DSN": dsn,
+            "CAUSALCHAIN_REDIS_URL": redis_url,
+            **env_overrides,
+        }
+    )
+
+    api_dir = Path(__file__).resolve().parents[1]
+    result = subprocess.run(
+        [sys.executable, "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", "0"],
+        cwd=api_dir,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=15,
+        check=False,
+    )
+
+    assert result.returncode != 0
+    combined = f"{result.stdout}\n{result.stderr}"
+    for leaked in (
+        pg_pw,
+        dsn_pw,
+        redis_pw,
+        dsn,
+        redis_url,
+        "postgresql://",
+        "http://",
+        "Traceback",
+        "not-a-number",
+    ):
+        assert leaked not in combined
+
+    json_lines = [line for line in result.stdout.splitlines() if line.strip().startswith("{")]
+    assert json_lines, f"Expected structured JSON log on stdout, got: {combined!r}"
+    payload = json.loads(json_lines[0])
+    assert payload["level"] == "ERROR"
+    assert payload["event"] == "config_validation_failed"
+    assert any(
+        issue["loc"] == expected_loc and issue["type"] == expected_type
+        for issue in payload["issues"]
+    )
