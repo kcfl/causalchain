@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from datetime import datetime
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -338,3 +339,93 @@ async def test_discrete_postgres_credentials_preserve_reserved_url_characters(
     assert captured_kwargs["database"] == "causalchain_test"
     assert captured_kwargs["user"] == "cc:user@dev"
     assert captured_kwargs["password"] == tricky_password
+
+
+@pytest.mark.parametrize(
+    "bad_kwargs",
+    [
+        {"db_pool_min_size": 10, "db_pool_max_size": 2},
+        {"postgres_port": 70000},
+        {"dependency_timeout_seconds": -1.0},
+    ],
+)
+def test_validation_error_hides_credentials_from_str_and_repr(
+    bad_kwargs: dict[str, object],
+) -> None:
+    pg_pw = "ULTRA_SECRET_PG_PASS"
+    dsn_pw = "ULTRA_SECRET_DSN_PASS"
+    redis_pw = "ULTRA_SECRET_REDIS_PASS"
+    dsn = f"postgresql://u:{dsn_pw}@db:5432/app"
+    redis_url = f"redis://:{redis_pw}@redis:6379/0"
+
+    with pytest.raises(ValidationError) as exc_info:
+        Settings(
+            postgres_password=pg_pw,
+            postgres_dsn=dsn,
+            redis_url=redis_url,
+            **bad_kwargs,
+        )
+
+    exc = exc_info.value
+    rendered = f"{exc}\n{exc!r}"
+    for leaked in (pg_pw, dsn_pw, redis_pw, dsn, redis_url, "postgresql://", "redis://"):
+        assert leaked not in rendered
+
+    for err in exc.errors(include_input=False):
+        assert "input" not in err
+
+
+def test_create_app_startup_sanitizes_invalid_env_config(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    pg_pw = "ENV_SECRET_PG_PASS"
+    dsn_pw = "ENV_SECRET_DSN_PASS"
+    redis_pw = "ENV_SECRET_REDIS_PASS"
+    dsn = f"postgresql://u:{dsn_pw}@db:5432/app"
+    redis_url = f"http://bad:{redis_pw}@invalid:notaport/0"
+
+    monkeypatch.setenv("CAUSALCHAIN_DB_POOL_MIN_SIZE", "9")
+    monkeypatch.setenv("CAUSALCHAIN_DB_POOL_MAX_SIZE", "2")
+    monkeypatch.setenv("CAUSALCHAIN_POSTGRES_PASSWORD", pg_pw)
+    monkeypatch.setenv("CAUSALCHAIN_POSTGRES_DSN", dsn)
+    monkeypatch.setenv("CAUSALCHAIN_REDIS_URL", redis_url)
+
+    with caplog.at_level(logging.DEBUG):
+        with pytest.raises(RuntimeError, match="Invalid configuration") as exc_info:
+            create_app()
+
+    exc = exc_info.value
+    assert exc.__cause__ is None
+    assert exc.__suppress_context__ is True
+
+    captured = capsys.readouterr()
+    combined = "\n".join([str(exc), repr(exc), caplog.text, captured.out])
+    for leaked in (
+        pg_pw,
+        dsn_pw,
+        redis_pw,
+        dsn,
+        redis_url,
+        "postgresql://",
+        "http://",
+        "Traceback",
+    ):
+        assert leaked not in combined
+    assert "config_validation_failed" in combined
+
+
+def test_env_example_active_vars_match_compose() -> None:
+    repo_root = Path(__file__).resolve().parents[3]
+    env_example = (repo_root / ".env.example").read_text(encoding="utf-8")
+    compose_text = (repo_root / "compose.yaml").read_text(encoding="utf-8")
+
+    active_keys = [
+        line.split("=", 1)[0].strip()
+        for line in env_example.splitlines()
+        if line.strip() and not line.lstrip().startswith("#") and "=" in line
+    ]
+    assert active_keys, ".env.example should define active Compose variables"
+    for key in active_keys:
+        assert f"${{{key}:-" in compose_text, f"{key} is active in .env.example but unused"

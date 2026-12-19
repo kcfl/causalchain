@@ -14,6 +14,8 @@ class Settings(BaseSettings):
         env_file=".env",
         env_file_encoding="utf-8",
         extra="ignore",
+        # Prevent Pydantic ValidationError strings/repr from echoing raw credentials.
+        hide_input_in_errors=True,
     )
 
     app_name: str = "causalchain-api"
