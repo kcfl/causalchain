@@ -48,6 +48,19 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Install uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+          cache-dependency-glob: services/api/uv.lock
+
+      - name: Install Python 3.12
+        run: uv python install 3.12
+
+      - name: Install test dependencies from lockfile
+        working-directory: services/api
+        run: uv sync --frozen
+
       - name: Validate Compose configuration
         run: docker compose config --quiet
 
@@ -57,7 +70,7 @@ jobs:
       - name: Check container status
         run: docker compose ps
 
-      - name: Smoke-test live and ready endpoints
+      - name: Smoke-test live, ready, and status endpoints
         run: |
           curl -fsS http://127.0.0.1:8000/health/live
           echo ""
@@ -65,6 +78,53 @@ jobs:
           echo ""
           curl -fsS http://127.0.0.1:8000/api/v1/system/status
           echo ""
+
+      - name: Run integration test suite against live containers
+        working-directory: services/api
+        run: uv run pytest -v -m integration
+
+      - name: Verify Redis and PostgreSQL failure and recovery without API restart
+        shell: bash
+        run: |
+          set -euo pipefail
+          API_CID="$(docker compose ps -q api)"
+          STARTED_BEFORE="$(docker inspect -f '{{.State.StartedAt}}' "$API_CID")"
+
+          poll_ready() {
+            local expected="$1"
+            for i in $(seq 1 30); do
+              code="$(curl -sS -o /tmp/ready.json -w '%{http_code}' http://127.0.0.1:8000/health/ready || true)"
+              if [ "$code" = "$expected" ]; then
+                return 0
+              fi
+              sleep 1
+            done
+            echo "Timed out waiting for /health/ready == $expected (last=$code)"
+            return 1
+          }
+
+          assert_dep_unhealthy() {
+            local dep="$1"
+            python3 - "$dep" <<'PY'
+          import json, sys, urllib.request
+          dep = sys.argv[1]
+          data = json.loads(urllib.request.urlopen("http://127.0.0.1:8000/api/v1/system/status", timeout=5).read())
+          assert data["ready"] is False, data
+          assert data["dependencies"][dep]["status"] == "unhealthy", data
+          PY
+          }
+
+          for svc in redis postgres; do
+            docker compose stop "$svc"
+            test "$(curl -sS -o /dev/null -w '%{http_code}' http://127.0.0.1:8000/health/live)" = "200"
+            poll_ready 503
+            assert_dep_unhealthy "$svc"
+            docker compose start "$svc"
+            poll_ready 200
+          done
+
+          STARTED_AFTER="$(docker inspect -f '{{.State.StartedAt}}' "$API_CID")"
+          test "$STARTED_BEFORE" = "$STARTED_AFTER"
 
       - name: Dump logs on failure
         if: failure()

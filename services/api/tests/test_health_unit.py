@@ -7,10 +7,13 @@ or Redis connectivity. See test_health_integration.py for live Docker checks.
 from __future__ import annotations
 
 import asyncio
+import logging
 from datetime import datetime
 
 import pytest
+from fastapi.testclient import TestClient
 from httpx import ASGITransport, AsyncClient
+from pydantic import ValidationError
 
 from app.config import Settings
 from app.health import (
@@ -238,3 +241,100 @@ async def test_unconfigured_dependencies_do_not_crash_startup() -> None:
     parsed = ReadyResponse.model_validate(ready.json())
     assert parsed.dependencies.postgres.error == "not_configured"
     assert parsed.dependencies.redis.error == "not_configured"
+
+
+@pytest.mark.parametrize(
+    "bad_redis_url",
+    [
+        "http://bad_user:bad_secret_pw@invalid-redis:notaport/0",
+        "redis://bad_user:bad_secret_pw@invalid-redis:notaport/0",
+        "not-a-url-bad_secret_pw",
+    ],
+)
+def test_malformed_redis_url_survives_lifespan_startup_and_shutdown(
+    bad_redis_url: str,
+    caplog: pytest.LogCaptureFixture,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    settings = Settings(
+        app_name="causalchain-api",
+        postgres_dsn="",
+        redis_url=bad_redis_url,
+        dependency_timeout_seconds=0.1,
+    )
+    app = create_app(settings=settings)
+    with caplog.at_level(logging.DEBUG):
+        with TestClient(app) as client:
+            live = client.get("/health/live")
+            ready = client.get("/health/ready")
+            sys_status = client.get("/api/v1/system/status")
+
+    assert live.status_code == 200
+    assert LiveResponse.model_validate(live.json()).status == "alive"
+
+    assert ready.status_code == 503
+    parsed_ready = ReadyResponse.model_validate(ready.json())
+    assert parsed_ready.dependencies.redis.status == "unhealthy"
+    assert parsed_ready.dependencies.redis.error == "unavailable"
+
+    assert sys_status.status_code == 200
+    parsed_status = SystemStatusResponse.model_validate(sys_status.json())
+    assert parsed_status.ready is False
+    assert parsed_status.dependencies.redis.status == "unhealthy"
+    assert parsed_status.dependencies.redis.error == "unavailable"
+
+    captured = capsys.readouterr()
+    combined_output = "\n".join([live.text, ready.text, sys_status.text, caplog.text, captured.out])
+    for leaked in ("bad_user", "bad_secret_pw", "invalid-redis", bad_redis_url, "Traceback"):
+        assert leaked not in combined_output
+
+
+def test_pool_size_validation_rejects_min_greater_than_max() -> None:
+    with pytest.raises(ValidationError, match="db_pool_min_size"):
+        Settings(db_pool_min_size=6, db_pool_max_size=5)
+
+    valid = Settings(db_pool_min_size=3, db_pool_max_size=3)
+    assert valid.db_pool_min_size == 3
+    assert valid.db_pool_max_size == 3
+
+
+def test_settings_repr_masks_sensitive_values() -> None:
+    settings = Settings(
+        postgres_dsn=SECRET_DSN,
+        postgres_password="raw_secret_p@ss:w/rd#1?%2+",
+        redis_url=SECRET_REDIS,
+    )
+    rendered = repr(settings)
+    for leaked in ("super_secret_pw", "raw_secret_p@ss:w/rd#1?%2+", "redis_secret_token"):
+        assert leaked not in rendered
+
+
+async def test_discrete_postgres_credentials_preserve_reserved_url_characters(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured_kwargs: dict[str, object] = {}
+    tricky_password = "p@ss:w/rd#1?%2+ space"
+
+    async def fake_create_pool(**kwargs: object) -> object:
+        captured_kwargs.update(kwargs)
+        return object()
+
+    monkeypatch.setattr("app.health.asyncpg.create_pool", fake_create_pool)
+
+    settings = Settings(
+        postgres_host="pg-internal",
+        postgres_port=5433,
+        postgres_db="causalchain_test",
+        postgres_user="cc:user@dev",
+        postgres_password=tricky_password,
+    )
+    manager = DependencyManager(settings)
+    pool = await manager._ensure_pg_pool()
+
+    assert pool is not None
+    assert "dsn" not in captured_kwargs
+    assert captured_kwargs["host"] == "pg-internal"
+    assert captured_kwargs["port"] == 5433
+    assert captured_kwargs["database"] == "causalchain_test"
+    assert captured_kwargs["user"] == "cc:user@dev"
+    assert captured_kwargs["password"] == tricky_password

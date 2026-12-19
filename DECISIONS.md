@@ -29,3 +29,15 @@
 - **Decision**: Run `uvicorn` as UID `10001` (`appuser`) with `read_only: true`, `/tmp` tmpfs, and `no-new-privileges:true`. No Docker socket mounts or GPU requirements.
 - **Rationale**: Minimizes blast radius and ensures the API stays stateless on disk.
 - **Trade-off**: Future features needing temporary scratch files must write to `/tmp`.
+
+## ADR-006: Redis `noeviction` Policy and Disabled Persistence Limitations
+- **Context**: Phase 2A configured `allkeys-lru` with `--save ""` and `--appendonly no` to stay lightweight. Future phases plan to use Redis Streams for shipment event queues.
+- **Decision**: Switch `--maxmemory-policy` to `noeviction` while keeping `maxmemory 128mb` and persistence disabled for the foundation phase.
+- **Rationale**: Under `allkeys-lru`, memory pressure silently evicts arbitrary keys — including unconsumed queue entries and consumer-group metadata. With `noeviction`, writes (`XADD`, `SET`) fail loudly with Redis `OOM` instead of silently dropping events, while reads, `ACK`s, and `PING` continue so consumers can drain backlogs.
+- **Trade-off / Limitation**: Because persistence remains disabled (`--save ""`, `--appendonly no`), **all in-memory Redis data is lost on container restart**. Before introducing production-like shipment queues, enable AOF persistence backed by a named volume or store authoritative event state in PostgreSQL, and handle `OOM` write errors with backpressure.
+
+## ADR-007: Discrete PostgreSQL Credentials and `SecretStr` Validation
+- **Context**: Interpolating `POSTGRES_PASSWORD` into a URL inside `compose.yaml` breaks when passwords contain reserved URL characters (`@`, `:`, `/`, `#`, `%`), and `db_pool_min_size > db_pool_max_size` was not validated.
+- **Decision**: Pass discrete `CAUSALCHAIN_POSTGRES_{HOST,PORT,DB,USER,PASSWORD}` parameters directly to `asyncpg.create_pool`, wrap sensitive settings in Pydantic `SecretStr`, keep optional `CAUSALCHAIN_POSTGRES_DSN` support, and enforce `db_pool_min_size <= db_pool_max_size` with a model validator.
+- **Rationale**: Eliminates URL-encoding bugs and reduces credential leakage risk in `repr()`, logs, and validation errors.
+- **Trade-off**: Direct `CAUSALCHAIN_POSTGRES_DSN` overrides must still be validly percent-encoded by the caller.
