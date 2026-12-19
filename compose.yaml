@@ -1,0 +1,92 @@
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-causalchain}
+      POSTGRES_USER: ${POSTGRES_USER:-causalchain}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-causalchain_local_dev}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    networks:
+      - internal
+    restart: unless-stopped
+    stop_grace_period: 30s
+    mem_limit: 512m
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-causalchain} -d ${POSTGRES_DB:-causalchain}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 10s
+
+  redis:
+    image: redis:7.4-alpine
+    command:
+      - redis-server
+      - --save
+      - ""
+      - --appendonly
+      - "no"
+      - --maxmemory
+      - 128mb
+      - --maxmemory-policy
+      - allkeys-lru
+    networks:
+      - internal
+    restart: unless-stopped
+    stop_grace_period: 10s
+    mem_limit: 192m
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 5s
+
+  api:
+    build:
+      context: ./services/api
+      dockerfile: Dockerfile
+    environment:
+      CAUSALCHAIN_APP_NAME: ${CAUSALCHAIN_APP_NAME:-causalchain-api}
+      CAUSALCHAIN_ENVIRONMENT: ${CAUSALCHAIN_ENVIRONMENT:-development}
+      CAUSALCHAIN_LOG_LEVEL: ${CAUSALCHAIN_LOG_LEVEL:-INFO}
+      CAUSALCHAIN_DEPENDENCY_TIMEOUT_SECONDS: ${CAUSALCHAIN_DEPENDENCY_TIMEOUT_SECONDS:-2.0}
+      CAUSALCHAIN_POSTGRES_DSN: postgresql://${POSTGRES_USER:-causalchain}:${POSTGRES_PASSWORD:-causalchain_local_dev}@postgres:5432/${POSTGRES_DB:-causalchain}
+      CAUSALCHAIN_REDIS_URL: ${CAUSALCHAIN_REDIS_URL:-redis://redis:6379/0}
+    ports:
+      - "127.0.0.1:8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - internal
+    restart: unless-stopped
+    stop_grace_period: 15s
+    mem_limit: 512m
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "/app/.venv/bin/python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/live', timeout=3).read()",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+volumes:
+  postgres_data:
+
+networks:
+  internal:
+    driver: bridge
