@@ -16,9 +16,9 @@
   align-items: center;
   justify-content: space-between;
   gap: 16px;
-  padding: 18px clamp(20px, 4vw, 48px);
-  max-width: 1480px;
-  margin: 0 auto;
+  padding: 18px max(clamp(20px, 4vw, 48px), calc((100% - 1480px) / 2 + clamp(20px, 4vw, 48px)));
+  background: var(--story-bg);
+  border-bottom: 1px solid var(--mint-border);
 }
 
 .brand {
@@ -78,6 +78,10 @@
 .navCta:hover {
   opacity: 0.88;
   transform: translateY(-1px);
+}
+
+.navCta:focus-visible {
+  outline-color: var(--mint-ink);
 }
 
 /* Native scroll track driving Scene 01 (Mint) -> Scene 02 start (Sunshine Yellow) */
@@ -349,6 +353,7 @@
   position: relative;
   z-index: 10;
   width: 100%;
+  scroll-margin-top: 76px;
   border-top: 1.5px solid rgba(35, 28, 8, 0.16);
   background: #F4FBF7;
   color: var(--mint-ink);
@@ -521,6 +526,10 @@
     flex-wrap: wrap;
     gap: 10px;
     padding: 14px 20px;
+  }
+
+  .howItWorks {
+    scroll-margin-top: 100px;
   }
 
   .nav {
