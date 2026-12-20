@@ -154,6 +154,13 @@ class DependencyManager:
                 return None
             return self._pg_pool
 
+    async def get_pg_pool(self) -> asyncpg.Pool | None:
+        """Return the shared PostgreSQL pool (creating it lazily within bounded timeout)."""
+        return await asyncio.wait_for(
+            self._ensure_pg_pool(),
+            timeout=self._settings.dependency_timeout_seconds,
+        )
+
     async def _ensure_redis_client(self, *, log_failure: bool = False) -> Redis | None:
         raw_url = self._settings.redis_url.get_secret_value()
         if not raw_url:

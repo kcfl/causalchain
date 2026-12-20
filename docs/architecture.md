@@ -4,13 +4,13 @@ CausalChain is an autonomous, **read-only** incident investigation framework for
 
 ## Component Status
 
-| Component | Purpose | Status (Phase 3B.1) |
+| Component | Purpose | Status (Phase 3B.2) |
 |---|---|---|
-| **Investigation API (`services/api`)** | Read-only-boundary FastAPI service with health checks, readiness probing, structured UTC logs, and OpenAPI docs | **Implemented** |
+| **Investigation API (`services/api`)** | Read-only-boundary FastAPI service with health checks, readiness probing, `GET /api/v1/tracking/{tracking_id}`, structured UTC logs, and OpenAPI docs | **Implemented** |
 | **Shipment Scanner (`services/scanner`)** | Authoritative simulated shipment ingestion API with transactional outbox, idempotency, state transitions, and least-privilege DB role | **Implemented** |
-| **PostgreSQL 17 (`postgres`)** | Authoritative event store (`shipments`, append-only `shipment_events`, `shipment_outbox`) | **Implemented (migrated via `scanner-migrate`)** |
-| **Redis 7.4 (`redis`)** | Low-latency store/broker (`noeviction`, future Redis Streams event transport) | **Running (relay planned)** |
-| **Outbox Relay & Workers** | Polls `shipment_outbox` and publishes events to Redis Streams | *Planned (not implemented)* |
+| **PostgreSQL 17 (`postgres`)** | Authoritative event store (`shipments`, append-only `shipment_events`, `shipment_outbox`) and tracking projections (`tracking_projections`, `tracking_events`, `tracking_pending_events`) | **Implemented (migrated via `scanner-migrate`)** |
+| **Redis 7.4 (`redis`)** | Durable Streams broker (`causalchain:shipments:v1`, AOF `everysec`, `redis_data` volume, `noeviction`) | **Implemented** |
+| **Outbox Publisher & Tracking Worker (`services/pipeline`)** | Separate `outbox-publisher` (claims `shipment_outbox`, publishes to Redis Streams, reconciles missing entries) and `tracking-worker` (consumer group `tracking-projector-v1`, idempotent gap-buffered projections) | **Implemented** |
 | **Independent Observability** | Prometheus metrics, structured logs, and traces outside the investigator | *Planned (not implemented)* |
 | **Read-Only Investigation Gateway** | Potential Rust + Axum boundary enforcing strict read-only queries | *Planned (not implemented)* |
 | **AI Investigation Engine** | Provider-independent agent gathering evidence, testing hypotheses, preparing human approval packages | *Planned (not implemented)* |

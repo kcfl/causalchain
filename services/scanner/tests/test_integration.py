@@ -727,8 +727,12 @@ def test_ordinary_login_collision_and_atomic_rollback_and_oid_mismatch() -> None
     tmp_db = f"oid_test_{suffix}"
     tmp_scan = f"oid_scan_{suffix}"
     tmp_api = f"oid_api_{suffix}"
+    tmp_pub = f"oid_pub_{suffix}"
+    tmp_wrk = f"oid_wrk_{suffix}"
     tmp_scan_pw = f"init_scan_{uuid4().hex[:8]}"
     tmp_api_pw = f"init_api_{uuid4().hex[:8]}"
+    tmp_pub_pw = f"init_pub_{uuid4().hex[:8]}"
+    tmp_wrk_pw = f"init_wrk_{uuid4().hex[:8]}"
     recreated_pw = f"recreated_{uuid4().hex[:8]}"
     try:
         assert _psql_exec(f"CREATE DATABASE {tmp_db};").returncode == 0
@@ -750,6 +754,14 @@ def test_ordinary_login_collision_and_atomic_rollback_and_oid_mismatch() -> None
                 f"API_DB_USER={tmp_api}",
                 "-e",
                 f"API_DB_PASSWORD={tmp_api_pw}",
+                "-e",
+                f"PUBLISHER_DB_USER={tmp_pub}",
+                "-e",
+                f"PUBLISHER_DB_PASSWORD={tmp_pub_pw}",
+                "-e",
+                f"WORKER_DB_USER={tmp_wrk}",
+                "-e",
+                f"WORKER_DB_PASSWORD={tmp_wrk_pw}",
                 "scanner-migrate",
             ],
             capture_output=True,
@@ -813,6 +825,14 @@ def test_ordinary_login_collision_and_atomic_rollback_and_oid_mismatch() -> None
                 f"API_DB_USER={tmp_api}",
                 "-e",
                 f"API_DB_PASSWORD={tmp_api_pw}",
+                "-e",
+                f"PUBLISHER_DB_USER={tmp_pub}",
+                "-e",
+                f"PUBLISHER_DB_PASSWORD={tmp_pub_pw}",
+                "-e",
+                f"WORKER_DB_USER={tmp_wrk}",
+                "-e",
+                f"WORKER_DB_PASSWORD={tmp_wrk_pw}",
                 "scanner-migrate",
             ],
             capture_output=True,
@@ -843,6 +863,8 @@ def test_ordinary_login_collision_and_atomic_rollback_and_oid_mismatch() -> None
         _psql_exec(f"DROP DATABASE IF EXISTS {tmp_db} WITH (FORCE);")
         _psql_exec(f"DROP ROLE IF EXISTS {tmp_scan};")
         _psql_exec(f"DROP ROLE IF EXISTS {tmp_api};")
+        _psql_exec(f"DROP ROLE IF EXISTS {tmp_pub};")
+        _psql_exec(f"DROP ROLE IF EXISTS {tmp_wrk};")
 
 
 def _psql_db(sql: str, *, dbname: str, user: str = PG_USER) -> subprocess.CompletedProcess[str]:
@@ -1054,6 +1076,8 @@ def test_role_collision_guards_reject_admin_cross_role_and_privileged_roles() ->
     priv_db = f"priv_db_{priv_suffix}"
     priv_role = f"priv_collision_{priv_suffix}"
     priv_api = f"priv_api_{priv_suffix}"
+    priv_pub = f"priv_pub_{priv_suffix}"
+    priv_wrk = f"priv_wrk_{priv_suffix}"
     try:
         assert _psql_exec(f"CREATE DATABASE {priv_db};").returncode == 0
         assert (
@@ -1076,6 +1100,10 @@ def test_role_collision_guards_reject_admin_cross_role_and_privileged_roles() ->
                 f"SCANNER_DB_USER={priv_role}",
                 "-e",
                 f"API_DB_USER={priv_api}",
+                "-e",
+                f"PUBLISHER_DB_USER={priv_pub}",
+                "-e",
+                f"WORKER_DB_USER={priv_wrk}",
                 "scanner-migrate",
             ],
             capture_output=True,
@@ -1097,6 +1125,8 @@ def test_role_collision_guards_reject_admin_cross_role_and_privileged_roles() ->
         _psql_exec(f"DROP DATABASE IF EXISTS {priv_db} WITH (FORCE);")
         _psql_exec(f"DROP ROLE IF EXISTS {priv_role};")
         _psql_exec(f"DROP ROLE IF EXISTS {priv_api};")
+        _psql_exec(f"DROP ROLE IF EXISTS {priv_pub};")
+        _psql_exec(f"DROP ROLE IF EXISTS {priv_wrk};")
 
 
 def test_http_rollback_leaves_no_orphan_shipment_event_or_outbox() -> None:
@@ -1230,10 +1260,14 @@ def test_legacy_upgrade_without_managed_db_roles_preserves_data_and_recovers() -
     tmp_db = f"legacy_upg_{suffix}"
     leg_scan = f"leg_scan_{suffix}"
     leg_api = f"leg_api_{suffix}"
+    leg_pub = f"leg_pub_{suffix}"
+    leg_wrk = f"leg_wrk_{suffix}"
     old_scan_pw = f"old_scan_{uuid4().hex[:8]}"
     new_scan_pw = f"new_scan_{uuid4().hex[:8]}"
     old_api_pw = f"old_api_{uuid4().hex[:8]}"
     new_api_pw = f"new_api_{uuid4().hex[:8]}"
+    new_pub_pw = f"new_pub_{uuid4().hex[:8]}"
+    new_wrk_pw = f"new_wrk_{uuid4().hex[:8]}"
     scan_svc = f"{COMPOSE_PROJECT}-legacy-scan-{suffix}"
     api_svc = f"{COMPOSE_PROJECT}-legacy-api-{suffix}"
     legacy_tid = _tracking_id("CC-LEG")
@@ -1325,6 +1359,14 @@ def test_legacy_upgrade_without_managed_db_roles_preserves_data_and_recovers() -
                 f"API_DB_USER={leg_api}",
                 "-e",
                 f"API_DB_PASSWORD={new_api_pw}",
+                "-e",
+                f"PUBLISHER_DB_USER={leg_pub}",
+                "-e",
+                f"PUBLISHER_DB_PASSWORD={new_pub_pw}",
+                "-e",
+                f"WORKER_DB_USER={leg_wrk}",
+                "-e",
+                f"WORKER_DB_PASSWORD={new_wrk_pw}",
                 "scanner-migrate",
             ],
             capture_output=True,
@@ -1484,6 +1526,14 @@ def test_legacy_upgrade_without_managed_db_roles_preserves_data_and_recovers() -
                 f"API_DB_USER={leg_api}",
                 "-e",
                 f"API_DB_PASSWORD={new_api_pw}",
+                "-e",
+                f"PUBLISHER_DB_USER={leg_pub}",
+                "-e",
+                f"PUBLISHER_DB_PASSWORD={new_pub_pw}",
+                "-e",
+                f"WORKER_DB_USER={leg_wrk}",
+                "-e",
+                f"WORKER_DB_PASSWORD={new_wrk_pw}",
                 "scanner-migrate",
             ],
             capture_output=True,
@@ -1610,3 +1660,5 @@ def test_legacy_upgrade_without_managed_db_roles_preserves_data_and_recovers() -
         _psql_exec(f"DROP DATABASE IF EXISTS {tmp_db} WITH (FORCE);")
         _psql_exec(f"DROP ROLE IF EXISTS {leg_scan};")
         _psql_exec(f"DROP ROLE IF EXISTS {leg_api};")
+        _psql_exec(f"DROP ROLE IF EXISTS {leg_pub};")
+        _psql_exec(f"DROP ROLE IF EXISTS {leg_wrk};")

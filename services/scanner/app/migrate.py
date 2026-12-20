@@ -21,7 +21,7 @@ _ADVISORY_LOCK_KEY = "causalchain_scanner_migrations"
 _METADATA_SCHEMA = "public"
 _METADATA_TABLES = ("schema_migrations", "managed_db_roles")
 
-RolePurpose = Literal["scanner", "investigation_api"]
+RolePurpose = Literal["scanner", "investigation_api", "outbox_publisher", "tracking_worker"]
 
 
 class MigrationError(RuntimeError):
@@ -141,9 +141,38 @@ async def ensure_migrator_metadata(conn: asyncpg.Connection) -> None:
                     role_oid OID NOT NULL UNIQUE,
                     recorded_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
                     CONSTRAINT managed_db_roles_purpose_valid
-                        CHECK (purpose IN ('scanner', 'investigation_api')),
+                        CHECK (
+                            purpose IN (
+                                'scanner',
+                                'investigation_api',
+                                'outbox_publisher',
+                                'tracking_worker'
+                            )
+                        ),
                     CONSTRAINT managed_db_roles_name_nonempty CHECK (btrim(role_name) <> '')
                 )
+                """
+            )
+        else:
+            # Safely widen Phase 3B.1's 2-purpose CHECK constraint on verified migrator table.
+            await conn.execute(
+                """
+                ALTER TABLE public.managed_db_roles
+                    DROP CONSTRAINT IF EXISTS managed_db_roles_purpose_valid
+                """
+            )
+            await conn.execute(
+                """
+                ALTER TABLE public.managed_db_roles
+                    ADD CONSTRAINT managed_db_roles_purpose_valid
+                    CHECK (
+                        purpose IN (
+                            'scanner',
+                            'investigation_api',
+                            'outbox_publisher',
+                            'tracking_worker'
+                        )
+                    )
                 """
             )
         await conn.execute(
@@ -347,22 +376,47 @@ async def _create_or_update_role(
 async def _apply_role_grants(
     conn: asyncpg.Connection,
     *,
+    purpose: RolePurpose,
     role_name: str,
-    allow_insert: bool,
 ) -> None:
     current_db = await conn.fetchval("SELECT current_database()")
-    if allow_insert:
+    if purpose == "scanner":
         table_grants = (
             "GRANT SELECT, INSERT ON TABLE shipments, shipment_events, shipment_outbox TO %I",
             "REVOKE UPDATE, DELETE, TRUNCATE ON TABLE shipments, shipment_events, "
             "shipment_outbox FROM %I",
+            "REVOKE ALL ON TABLE tracking_projections, tracking_events, "
+            "tracking_pending_events FROM %I",
+        )
+    elif purpose == "investigation_api":
+        table_grants = (
+            "GRANT SELECT ON TABLE shipments, shipment_events, shipment_outbox, "
+            "tracking_projections, tracking_events TO %I",
+            "REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE shipments, shipment_events, "
+            "shipment_outbox, tracking_projections, tracking_events FROM %I",
+            "REVOKE ALL ON TABLE tracking_pending_events FROM %I",
+        )
+    elif purpose == "outbox_publisher":
+        table_grants = (
+            "REVOKE ALL ON TABLE shipments, shipment_events, shipment_outbox, "
+            "tracking_projections, tracking_events, tracking_pending_events FROM %I",
+            "GRANT SELECT ON TABLE shipments, shipment_events, shipment_outbox, "
+            "tracking_events, tracking_pending_events TO %I",
+            "GRANT UPDATE (status, published_at, attempt_count, last_error, "
+            "claimed_at, claimed_by, next_attempt_at, stream_message_id) "
+            "ON TABLE shipment_outbox TO %I",
+        )
+    elif purpose == "tracking_worker":
+        table_grants = (
+            "REVOKE ALL ON TABLE shipments, shipment_events, shipment_outbox, "
+            "tracking_projections, tracking_events, tracking_pending_events FROM %I",
+            "GRANT SELECT ON TABLE shipments TO %I",
+            "GRANT SELECT, INSERT, UPDATE ON TABLE tracking_projections TO %I",
+            "GRANT SELECT, INSERT ON TABLE tracking_events TO %I",
+            "GRANT SELECT, INSERT, DELETE ON TABLE tracking_pending_events TO %I",
         )
     else:
-        table_grants = (
-            "GRANT SELECT ON TABLE shipments, shipment_events, shipment_outbox TO %I",
-            "REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE shipments, shipment_events, "
-            "shipment_outbox FROM %I",
-        )
+        raise MigrationError("INVALID_ROLE_NAME", "Unsupported managed role purpose")
 
     statements = [
         await conn.fetchval(
@@ -400,44 +454,62 @@ async def provision_managed_roles(
     scanner_password: str,
     api_user: str,
     api_password: str,
+    publisher_user: str,
+    publisher_password: str,
+    worker_user: str,
+    worker_password: str,
 ) -> None:
-    """Atomically verify and provision both least-privilege runtime DB roles.
+    """Atomically verify and provision all least-privilege runtime DB roles.
 
     In PostgreSQL, role DDL and GRANT/REVOKE are transactional, so a collision or
-    failure on the second role rolls back any change made to the first role.
+    failure on any role rolls back changes made to earlier roles.
     """
-    if len({migration_user, scanner_user, api_user}) != 3:
+    all_users = (migration_user, scanner_user, api_user, publisher_user, worker_user)
+    if len(set(all_users)) != len(all_users):
         raise MigrationError(
             "ROLE_COLLISION",
-            "MIGRATION_POSTGRES_USER, SCANNER_DB_USER, and API_DB_USER must all be distinct",
+            "MIGRATION_POSTGRES_USER, SCANNER_DB_USER, API_DB_USER, "
+            "PUBLISHER_DB_USER, and WORKER_DB_USER must all be distinct",
         )
-    if not scanner_password:
-        raise MigrationError("EMPTY_ROLE_PASSWORD", "SCANNER_DB_PASSWORD must not be empty")
-    if not api_password:
-        raise MigrationError("EMPTY_ROLE_PASSWORD", "API_DB_PASSWORD must not be empty")
+    for env_pw_label, pw in (
+        ("SCANNER_DB_PASSWORD", scanner_password),
+        ("API_DB_PASSWORD", api_password),
+        ("PUBLISHER_DB_PASSWORD", publisher_password),
+        ("WORKER_DB_PASSWORD", worker_password),
+    ):
+        if not pw:
+            raise MigrationError("EMPTY_ROLE_PASSWORD", f"{env_pw_label} must not be empty")
 
-    specs: list[tuple[RolePurpose, str, str, str, bool, set[str]]] = [
-        (
-            "scanner",
-            scanner_user,
-            scanner_password,
-            "SCANNER_DB_USER",
-            True,
-            {migration_user, api_user},
-        ),
+    specs: list[tuple[RolePurpose, str, str, str, str]] = [
+        ("scanner", scanner_user, scanner_password, "SCANNER_DB_USER", "runtime_role_provisioned"),
         (
             "investigation_api",
             api_user,
             api_password,
             "API_DB_USER",
-            False,
-            {migration_user, scanner_user},
+            "investigation_role_provisioned",
+        ),
+        (
+            "outbox_publisher",
+            publisher_user,
+            publisher_password,
+            "PUBLISHER_DB_USER",
+            "publisher_role_provisioned",
+        ),
+        (
+            "tracking_worker",
+            worker_user,
+            worker_password,
+            "WORKER_DB_USER",
+            "worker_role_provisioned",
         ),
     ]
 
+    all_names = set(all_users)
     log_events: list[tuple[str, str, bool]] = []
     async with conn.transaction():
-        for purpose, role_name, role_password, env_label, allow_insert, forbidden in specs:
+        for purpose, role_name, role_password, env_label, event_name in specs:
+            forbidden = all_names - {role_name}
             exists = await _ensure_safe_managed_role(
                 conn,
                 purpose=purpose,
@@ -454,13 +526,8 @@ async def provision_managed_roles(
             )
             await _apply_role_grants(
                 conn,
+                purpose=purpose,
                 role_name=role_name,
-                allow_insert=allow_insert,
-            )
-            event_name = (
-                "runtime_role_provisioned"
-                if purpose == "scanner"
-                else "investigation_role_provisioned"
             )
             log_events.append((event_name, role_name, not exists))
 
@@ -478,6 +545,10 @@ async def _run() -> None:
     scanner_password = _require_env("SCANNER_DB_PASSWORD")
     api_user = _require_env("API_DB_USER")
     api_password = _require_env("API_DB_PASSWORD")
+    publisher_user = _require_env("PUBLISHER_DB_USER")
+    publisher_password = _require_env("PUBLISHER_DB_PASSWORD")
+    worker_user = _require_env("WORKER_DB_USER")
+    worker_password = _require_env("WORKER_DB_PASSWORD")
     timeout = float(os.getenv("MIGRATION_TIMEOUT_SECONDS", "10.0"))
 
     conn = await asyncio.wait_for(
@@ -503,6 +574,10 @@ async def _run() -> None:
                 scanner_password=scanner_password,
                 api_user=api_user,
                 api_password=api_password,
+                publisher_user=publisher_user,
+                publisher_password=publisher_password,
+                worker_user=worker_user,
+                worker_password=worker_password,
             )
             _log("migrations_complete", applied_count=len(applied), applied=applied)
         finally:

@@ -23,6 +23,15 @@ from app.health import (
     ReadyResponse,
     SystemStatusResponse,
 )
+from app.tracking import (
+    ErrorResponse,
+    TrackingProcessingResponse,
+    TrackingReader,
+    TrackingRepository,
+    TrackingResponse,
+    TrackingUnavailableError,
+    validate_tracking_id,
+)
 
 _RESERVED_LOG_ATTRS = frozenset(logging.makeLogRecord({}).__dict__.keys())
 
@@ -62,6 +71,10 @@ def get_health_checker(request: Request) -> HealthChecker:
     return request.app.state.dependencies
 
 
+def get_tracking_reader(request: Request) -> TrackingReader:
+    return request.app.state.tracking_reader
+
+
 def _is_ready(deps: DependenciesStatus) -> bool:
     return deps.postgres.status == "healthy" and deps.redis.status == "healthy"
 
@@ -95,11 +108,13 @@ def _load_settings() -> Settings:
 def create_app(
     settings: Settings | None = None,
     dependencies: DependencyManager | None = None,
+    tracking_reader: TrackingReader | None = None,
 ) -> FastAPI:
     cfg = settings or _load_settings()
     _configure_logging(cfg.log_level)
     logger = logging.getLogger("causalchain.api")
     dep_manager = dependencies or DependencyManager(cfg)
+    reader = tracking_reader or TrackingRepository(dep_manager, cfg.dependency_timeout_seconds)
     owns_dependencies = dependencies is None
 
     @asynccontextmanager
@@ -123,6 +138,7 @@ def create_app(
     )
     application.state.settings = cfg
     application.state.dependencies = dep_manager
+    application.state.tracking_reader = reader
     application.state.started_at = time.monotonic()
 
     @application.get("/health/live", response_model=LiveResponse, tags=["health"])
@@ -163,6 +179,57 @@ def create_app(
             status="ready" if ready else "not_ready",
             uptime_seconds=uptime,
             dependencies=deps,
+        )
+
+    @application.get(
+        "/api/v1/tracking/{tracking_id}",
+        response_model=TrackingResponse,
+        responses={
+            status.HTTP_202_ACCEPTED: {"model": TrackingProcessingResponse},
+            status.HTTP_404_NOT_FOUND: {"model": ErrorResponse},
+            status.HTTP_422_UNPROCESSABLE_ENTITY: {"model": ErrorResponse},
+            status.HTTP_503_SERVICE_UNAVAILABLE: {"model": ErrorResponse},
+        },
+        tags=["tracking"],
+    )
+    async def get_tracking(
+        tracking_id: str,
+        reader_dep: TrackingReader = Depends(get_tracking_reader),
+    ) -> JSONResponse:
+        try:
+            cleaned = validate_tracking_id(tracking_id)
+        except ValueError as exc:
+            return JSONResponse(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                content=ErrorResponse(detail=str(exc), error_code="INVALID_INPUT").model_dump(),
+            )
+        try:
+            result = await reader_dep.get_tracking(cleaned)
+        except TrackingUnavailableError as exc:
+            code = "DATABASE_TIMEOUT" if str(exc) == "timeout" else "DATABASE_UNAVAILABLE"
+            return JSONResponse(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                content=ErrorResponse(
+                    detail="Tracking data is temporarily unavailable.",
+                    error_code=code,
+                ).model_dump(),
+            )
+        if result is None:
+            return JSONResponse(
+                status_code=status.HTTP_404_NOT_FOUND,
+                content=ErrorResponse(
+                    detail="Shipment not found.",
+                    error_code="NOT_FOUND",
+                ).model_dump(),
+            )
+        if isinstance(result, TrackingProcessingResponse):
+            return JSONResponse(
+                status_code=status.HTTP_202_ACCEPTED,
+                content=result.model_dump(mode="json"),
+            )
+        return JSONResponse(
+            status_code=status.HTTP_200_OK,
+            content=result.model_dump(mode="json"),
         )
 
     return application

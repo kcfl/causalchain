@@ -26,11 +26,15 @@ services:
       - --save
       - ""
       - --appendonly
-      - "no"
+      - "yes"
+      - --appendfsync
+      - everysec
       - --maxmemory
       - 128mb
       - --maxmemory-policy
       - noeviction
+    volumes:
+      - redis_data:/data
     networks:
       - internal
     restart: unless-stopped
@@ -105,6 +109,10 @@ services:
       SCANNER_DB_PASSWORD: ${SCANNER_DB_PASSWORD:-scanner_local_dev}
       API_DB_USER: ${API_DB_USER:-api_readonly}
       API_DB_PASSWORD: ${API_DB_PASSWORD:-api_readonly_local_dev}
+      PUBLISHER_DB_USER: ${PUBLISHER_DB_USER:-publisher_app}
+      PUBLISHER_DB_PASSWORD: ${PUBLISHER_DB_PASSWORD:-publisher_local_dev}
+      WORKER_DB_USER: ${WORKER_DB_USER:-worker_app}
+      WORKER_DB_PASSWORD: ${WORKER_DB_PASSWORD:-worker_local_dev}
     depends_on:
       postgres:
         condition: service_healthy
@@ -162,8 +170,113 @@ services:
       retries: 5
       start_period: 10s
 
+  outbox-publisher:
+    build:
+      context: ./services/pipeline
+      dockerfile: Dockerfile
+    command: ["/app/.venv/bin/python", "-m", "app.publisher"]
+    environment:
+      PIPELINE_SERVICE_NAME: causalchain-outbox-publisher
+      PIPELINE_ENVIRONMENT: ${CAUSALCHAIN_ENVIRONMENT:-development}
+      PIPELINE_LOG_LEVEL: ${PIPELINE_LOG_LEVEL:-INFO}
+      PIPELINE_POSTGRES_HOST: postgres
+      PIPELINE_POSTGRES_PORT: "5432"
+      PIPELINE_POSTGRES_DB: ${POSTGRES_DB:-causalchain}
+      PIPELINE_POSTGRES_USER: ${PUBLISHER_DB_USER:-publisher_app}
+      PIPELINE_POSTGRES_PASSWORD: ${PUBLISHER_DB_PASSWORD:-publisher_local_dev}
+      PIPELINE_REDIS_URL: ${CAUSALCHAIN_REDIS_URL:-redis://redis:6379/0}
+      PIPELINE_STREAM_NAME: ${PIPELINE_STREAM_NAME:-causalchain:shipments:v1}
+      PIPELINE_CONSUMER_GROUP: ${PIPELINE_CONSUMER_GROUP:-tracking-projector-v1}
+      PIPELINE_POLL_INTERVAL_SECONDS: ${PIPELINE_POLL_INTERVAL_SECONDS:-0.25}
+      PIPELINE_CLAIM_LEASE_SECONDS: ${PIPELINE_CLAIM_LEASE_SECONDS:-30.0}
+      PIPELINE_RECONCILE_INTERVAL_SECONDS: ${PIPELINE_RECONCILE_INTERVAL_SECONDS:-5.0}
+      PIPELINE_RECONCILE_MIN_AGE_SECONDS: ${PIPELINE_RECONCILE_MIN_AGE_SECONDS:-5.0}
+      PIPELINE_METRICS_HOST: 127.0.0.1
+      PIPELINE_METRICS_PORT: "9101"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      scanner-migrate:
+        condition: service_completed_successfully
+    networks:
+      - internal
+    restart: unless-stopped
+    stop_grace_period: 15s
+    mem_limit: 256m
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "/app/.venv/bin/python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9101/health/live', timeout=3).read()",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  tracking-worker:
+    build:
+      context: ./services/pipeline
+      dockerfile: Dockerfile
+    command: ["/app/.venv/bin/python", "-m", "app.worker"]
+    environment:
+      PIPELINE_SERVICE_NAME: causalchain-tracking-worker
+      PIPELINE_ENVIRONMENT: ${CAUSALCHAIN_ENVIRONMENT:-development}
+      PIPELINE_LOG_LEVEL: ${PIPELINE_LOG_LEVEL:-INFO}
+      PIPELINE_POSTGRES_HOST: postgres
+      PIPELINE_POSTGRES_PORT: "5432"
+      PIPELINE_POSTGRES_DB: ${POSTGRES_DB:-causalchain}
+      PIPELINE_POSTGRES_USER: ${WORKER_DB_USER:-worker_app}
+      PIPELINE_POSTGRES_PASSWORD: ${WORKER_DB_PASSWORD:-worker_local_dev}
+      PIPELINE_REDIS_URL: ${CAUSALCHAIN_REDIS_URL:-redis://redis:6379/0}
+      PIPELINE_STREAM_NAME: ${PIPELINE_STREAM_NAME:-causalchain:shipments:v1}
+      PIPELINE_CONSUMER_GROUP: ${PIPELINE_CONSUMER_GROUP:-tracking-projector-v1}
+      PIPELINE_CLAIM_IDLE_MS: ${PIPELINE_CLAIM_IDLE_MS:-15000}
+      PIPELINE_BLOCK_MS: ${PIPELINE_BLOCK_MS:-1000}
+      PIPELINE_METRICS_HOST: 127.0.0.1
+      PIPELINE_METRICS_PORT: "9102"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      scanner-migrate:
+        condition: service_completed_successfully
+    networks:
+      - internal
+    restart: unless-stopped
+    stop_grace_period: 15s
+    mem_limit: 256m
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "/app/.venv/bin/python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9102/health/live', timeout=3).read()",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
 volumes:
   postgres_data:
+  redis_data:
 
 networks:
   internal:
