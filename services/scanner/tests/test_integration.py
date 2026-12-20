@@ -52,6 +52,69 @@ def _psql_exec(sql: str, *, user: str = PG_USER) -> subprocess.CompletedProcess[
     return subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=30)
 
 
+def _psql_tcp_auth(
+    sql: str,
+    *,
+    user: str,
+    password: str,
+    dbname: str = PG_DB,
+) -> subprocess.CompletedProcess[str]:
+    """Connect from scanner over TCP (postgres:5432) so Postgres enforces SCRAM auth."""
+    script = (
+        "import asyncio, os, asyncpg\n"
+        "async def main():\n"
+        "    conn = await asyncpg.connect(\n"
+        "        host='postgres', port=5432,\n"
+        "        database=os.environ['AUTH_DB'],\n"
+        "        user=os.environ['AUTH_USER'],\n"
+        "        password=os.environ['AUTH_PW'],\n"
+        "        timeout=5.0,\n"
+        "    )\n"
+        "    try:\n"
+        "        print(await conn.fetchval(os.environ['AUTH_SQL']))\n"
+        "    finally:\n"
+        "        await conn.close()\n"
+        "asyncio.run(main())\n"
+    )
+    cmd = ["docker", "compose"]
+    if COMPOSE_PROJECT:
+        cmd.extend(["-p", COMPOSE_PROJECT])
+    cmd.extend(
+        [
+            "exec",
+            "-T",
+            "-e",
+            f"AUTH_DB={dbname}",
+            "-e",
+            f"AUTH_USER={user}",
+            "-e",
+            f"AUTH_PW={password}",
+            "-e",
+            f"AUTH_SQL={sql}",
+            "scanner",
+            "/app/.venv/bin/python",
+            "-c",
+            script,
+        ]
+    )
+    return subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=30)
+
+
+def _role_grants_snapshot(role_name: str, *, dbname: str = PG_DB) -> str:
+    sql = (
+        "SELECT coalesce(string_agg(table_name || ':' || privilege_type, ',' "
+        "ORDER BY table_name, privilege_type), '') "
+        "FROM information_schema.role_table_grants "
+        f"WHERE grantee = '{role_name}' AND table_schema = 'public';"
+    )
+    cmd = ["docker", "compose"]
+    if COMPOSE_PROJECT:
+        cmd.extend(["-p", COMPOSE_PROJECT])
+    cmd.extend(["exec", "-T", "postgres", "psql", "-w", "-U", PG_USER, "-d", dbname, "-tAc", sql])
+    res = subprocess.run(cmd, capture_output=True, text=True, check=True, timeout=30)
+    return res.stdout.strip()
+
+
 def _create_shipment(client: httpx.Client, tracking_id: str, key: str, **extra: object):
     payload = {
         "tracking_id": tracking_id,
@@ -349,6 +412,14 @@ def test_migration_reexecution_is_idempotent() -> None:
         pytest.skip("Requires SCANNER_TEST_COMPOSE_PROJECT")
     res = _compose("run", "--rm", "scanner-migrate")
     assert "migrations_complete" in res.stdout
+    assert httpx.get(f"{SCANNER_URL}/health/ready", timeout=5.0).status_code == 200
+    assert httpx.get(f"{API_URL}/health/ready", timeout=5.0).status_code == 200
+    recorded = _psql_exec(
+        "SELECT count(*) FROM managed_db_roles m JOIN pg_roles r "
+        "ON r.rolname = m.role_name AND r.oid = m.role_oid "
+        "WHERE m.purpose IN ('scanner', 'investigation_api');"
+    ).stdout.strip()
+    assert recorded == "2"
 
 
 def test_redis_outage_does_not_block_scanner_and_pg_outage_recovers() -> None:
@@ -433,9 +504,264 @@ def test_investigation_role_is_strictly_read_only() -> None:
         "TRUNCATE shipments CASCADE;",
         "CREATE TABLE api_unauthorized_test(id int);",
         "SELECT count(*) FROM schema_migrations;",
+        "SELECT count(*) FROM managed_db_roles;",
+        "INSERT INTO managed_db_roles (purpose, role_name, role_oid) "
+        "VALUES ('scanner', 'evil', 1);",
+        "UPDATE managed_db_roles SET role_name = 'evil';",
+        "DELETE FROM managed_db_roles;",
+        "TRUNCATE managed_db_roles;",
     ):
         res = _psql_exec(denied_sql, user=API_DB_USER)
         assert res.returncode != 0, f"Expected denial for {API_DB_USER}: {denied_sql}"
+
+    for scanner_denied in (
+        "SELECT count(*) FROM managed_db_roles;",
+        "INSERT INTO managed_db_roles (purpose, role_name, role_oid) VALUES ('scanner', 'x', 1);",
+        "UPDATE managed_db_roles SET role_name = 'x';",
+        "DELETE FROM managed_db_roles;",
+        "TRUNCATE managed_db_roles;",
+    ):
+        res = _psql_exec(scanner_denied, user=SCANNER_DB_USER)
+        assert res.returncode != 0, f"Expected denial for {SCANNER_DB_USER}: {scanner_denied}"
+
+
+def test_ordinary_login_collision_and_atomic_rollback_and_oid_mismatch() -> None:
+    if not COMPOSE_PROJECT:
+        pytest.skip("Requires SCANNER_TEST_COMPOSE_PROJECT")
+
+    # 1. Unrelated ordinary login with configured SCANNER_DB_USER name
+    unrel_scanner = f"unrel_scan_{uuid4().hex[:6]}"
+    orig_scan_pw = f"orig_scan_{uuid4().hex[:8]}"
+    new_scan_pw = f"new_scan_{uuid4().hex[:8]}"
+    try:
+        assert (
+            _psql_exec(
+                f"CREATE ROLE {unrel_scanner} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE "
+                f"PASSWORD '{orig_scan_pw}'; "
+                f"GRANT SELECT ON TABLE shipments TO {unrel_scanner};"
+            ).returncode
+            == 0
+        )
+        grants_before = _role_grants_snapshot(unrel_scanner)
+        collide_scan = subprocess.run(
+            [
+                "docker",
+                "compose",
+                "-p",
+                COMPOSE_PROJECT,
+                "run",
+                "--rm",
+                "-e",
+                f"SCANNER_DB_USER={unrel_scanner}",
+                "-e",
+                f"SCANNER_DB_PASSWORD={new_scan_pw}",
+                "scanner-migrate",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=60,
+        )
+        assert collide_scan.returncode != 0
+        assert "migration_failed" in collide_scan.stderr
+        assert "Traceback" not in collide_scan.stderr
+        assert (
+            _psql_tcp_auth("SELECT 1;", user=unrel_scanner, password=orig_scan_pw).returncode == 0
+        )
+        assert _psql_tcp_auth("SELECT 1;", user=unrel_scanner, password=new_scan_pw).returncode != 0
+        assert _role_grants_snapshot(unrel_scanner) == grants_before
+    finally:
+        _psql_exec(
+            f"REVOKE ALL ON TABLE shipments FROM {unrel_scanner}; "
+            f"DROP ROLE IF EXISTS {unrel_scanner};"
+        )
+
+    # 2. Unrelated ordinary login with configured API_DB_USER name:
+    #    scanner_app password & grants must stay UNTOUCHED (atomic transaction rollback).
+    unrel_api = f"unrel_api_{uuid4().hex[:6]}"
+    orig_api_pw = f"orig_api_{uuid4().hex[:8]}"
+    new_api_pw = f"new_api_{uuid4().hex[:8]}"
+    attempted_scanner_pw = f"rolled_back_{uuid4().hex[:8]}"
+    try:
+        assert (
+            _psql_exec(
+                f"CREATE ROLE {unrel_api} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE "
+                f"PASSWORD '{orig_api_pw}'; "
+                f"GRANT SELECT ON TABLE shipment_events TO {unrel_api};"
+            ).returncode
+            == 0
+        )
+        api_grants_before = _role_grants_snapshot(unrel_api)
+        scanner_grants_before = _role_grants_snapshot(SCANNER_DB_USER)
+
+        collide_api = subprocess.run(
+            [
+                "docker",
+                "compose",
+                "-p",
+                COMPOSE_PROJECT,
+                "run",
+                "--rm",
+                "-e",
+                f"SCANNER_DB_PASSWORD={attempted_scanner_pw}",
+                "-e",
+                f"API_DB_USER={unrel_api}",
+                "-e",
+                f"API_DB_PASSWORD={new_api_pw}",
+                "scanner-migrate",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=60,
+        )
+        assert collide_api.returncode != 0
+        assert "migration_failed" in collide_api.stderr
+        assert "Traceback" not in collide_api.stderr
+
+        # Unrelated API-name login untouched
+        assert _psql_tcp_auth("SELECT 1;", user=unrel_api, password=orig_api_pw).returncode == 0
+        assert _psql_tcp_auth("SELECT 1;", user=unrel_api, password=new_api_pw).returncode != 0
+        assert _role_grants_snapshot(unrel_api) == api_grants_before
+
+        # Managed scanner_app untouched (atomic rollback)
+        assert (
+            _psql_tcp_auth(
+                "SELECT 1;", user=SCANNER_DB_USER, password=SCANNER_DB_PASSWORD
+            ).returncode
+            == 0
+        )
+        assert (
+            _psql_tcp_auth(
+                "SELECT 1;", user=SCANNER_DB_USER, password=attempted_scanner_pw
+            ).returncode
+            != 0
+        )
+        assert _role_grants_snapshot(SCANNER_DB_USER) == scanner_grants_before
+    finally:
+        _psql_exec(
+            f"REVOKE ALL ON TABLE shipment_events FROM {unrel_api}; "
+            f"DROP ROLE IF EXISTS {unrel_api};"
+        )
+
+    # 3. Managed role dropped and unrelated login recreated with same name (OID mismatch)
+    suffix = uuid4().hex[:6]
+    tmp_db = f"oid_test_{suffix}"
+    tmp_scan = f"oid_scan_{suffix}"
+    tmp_api = f"oid_api_{suffix}"
+    tmp_scan_pw = f"init_scan_{uuid4().hex[:8]}"
+    tmp_api_pw = f"init_api_{uuid4().hex[:8]}"
+    recreated_pw = f"recreated_{uuid4().hex[:8]}"
+    try:
+        assert _psql_exec(f"CREATE DATABASE {tmp_db};").returncode == 0
+        first = subprocess.run(
+            [
+                "docker",
+                "compose",
+                "-p",
+                COMPOSE_PROJECT,
+                "run",
+                "--rm",
+                "-e",
+                f"MIGRATION_POSTGRES_DB={tmp_db}",
+                "-e",
+                f"SCANNER_DB_USER={tmp_scan}",
+                "-e",
+                f"SCANNER_DB_PASSWORD={tmp_scan_pw}",
+                "-e",
+                f"API_DB_USER={tmp_api}",
+                "-e",
+                f"API_DB_PASSWORD={tmp_api_pw}",
+                "scanner-migrate",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=60,
+        )
+        assert first.returncode == 0, first.stderr
+
+        # Drop managed scanner role and recreate unrelated login with exact same name
+        drop_sql = (
+            f"REVOKE ALL PRIVILEGES ON DATABASE {tmp_db} FROM {tmp_scan}; "
+            f"REVOKE ALL ON SCHEMA public FROM {tmp_scan}; "
+            f"REVOKE ALL ON TABLE shipments, shipment_events, shipment_outbox FROM {tmp_scan}; "
+            f"DROP ROLE {tmp_scan}; "
+            f"CREATE ROLE {tmp_scan} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE "
+            f"PASSWORD '{recreated_pw}';"
+        )
+        assert (
+            subprocess.run(
+                [
+                    "docker",
+                    "compose",
+                    "-p",
+                    COMPOSE_PROJECT,
+                    "exec",
+                    "-T",
+                    "postgres",
+                    "psql",
+                    "-w",
+                    "-U",
+                    PG_USER,
+                    "-d",
+                    tmp_db,
+                    "-tAc",
+                    drop_sql,
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=30,
+            ).returncode
+            == 0
+        )
+        recreated_grants = _role_grants_snapshot(tmp_scan, dbname=tmp_db)
+        mismatch = subprocess.run(
+            [
+                "docker",
+                "compose",
+                "-p",
+                COMPOSE_PROJECT,
+                "run",
+                "--rm",
+                "-e",
+                f"MIGRATION_POSTGRES_DB={tmp_db}",
+                "-e",
+                f"SCANNER_DB_USER={tmp_scan}",
+                "-e",
+                f"SCANNER_DB_PASSWORD={tmp_scan_pw}",
+                "-e",
+                f"API_DB_USER={tmp_api}",
+                "-e",
+                f"API_DB_PASSWORD={tmp_api_pw}",
+                "scanner-migrate",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=60,
+        )
+        assert mismatch.returncode != 0
+        assert "migration_failed" in mismatch.stderr
+        assert "Traceback" not in mismatch.stderr
+        assert (
+            _psql_tcp_auth(
+                "SELECT 1;", user=tmp_scan, password=recreated_pw, dbname=tmp_db
+            ).returncode
+            == 0
+        )
+        assert (
+            _psql_tcp_auth(
+                "SELECT 1;", user=tmp_scan, password=tmp_scan_pw, dbname=tmp_db
+            ).returncode
+            != 0
+        )
+        assert _role_grants_snapshot(tmp_scan, dbname=tmp_db) == recreated_grants
+    finally:
+        _psql_exec(f"DROP DATABASE IF EXISTS {tmp_db} WITH (FORCE);")
+        _psql_exec(f"DROP ROLE IF EXISTS {tmp_scan};")
+        _psql_exec(f"DROP ROLE IF EXISTS {tmp_api};")
 
 
 def test_role_collision_guards_reject_admin_cross_role_and_privileged_roles() -> None:
