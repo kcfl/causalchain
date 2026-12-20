@@ -18,6 +18,8 @@ import asyncpg
 _MIGRATIONS_DIR = Path(__file__).resolve().parent.parent / "migrations"
 _ROLE_NAME_RE = re.compile(r"^[a-z_][a-z0-9_]{0,62}$")
 _ADVISORY_LOCK_KEY = "causalchain_scanner_migrations"
+_METADATA_SCHEMA = "public"
+_METADATA_TABLES = ("schema_migrations", "managed_db_roles")
 
 RolePurpose = Literal["scanner", "investigation_api"]
 
@@ -49,31 +51,87 @@ def _load_migration_files(migrations_dir: Path) -> list[tuple[str, str, str]]:
     return items
 
 
+async def _verify_metadata_table(
+    conn: asyncpg.Connection,
+    *,
+    table_name: str,
+    expected_owner_oid: int,
+) -> bool:
+    """Verify a metadata table resolves to public, is an ordinary table, and is migrator-owned.
+
+    Returns True if the verified table already exists, False if absent.
+    Raises RuntimeError before any DDL, REVOKE, or read if the object is unexpected.
+    """
+    qualified = f"{_METADATA_SCHEMA}.{table_name}"
+    unqualified_oid = await conn.fetchval("SELECT to_regclass($1)::oid", table_name)
+    qualified_oid = await conn.fetchval("SELECT to_regclass($1)::oid", qualified)
+    if unqualified_oid is not None and unqualified_oid != qualified_oid:
+        raise RuntimeError(
+            f"Metadata object {table_name} resolves outside schema {_METADATA_SCHEMA}"
+        )
+
+    row = await conn.fetchrow(
+        """
+        SELECT c.relkind::text AS relkind, c.relowner
+        FROM pg_class c
+        JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE n.nspname = $1 AND c.relname = $2
+        """,
+        _METADATA_SCHEMA,
+        table_name,
+    )
+    if row is None:
+        return False
+
+    if row["relkind"] != "r":
+        raise RuntimeError(f"Metadata object {qualified} must be an ordinary table")
+    if int(row["relowner"]) != expected_owner_oid:
+        raise RuntimeError(f"Metadata table {qualified} is not owned by the expected migrator")
+    return True
+
+
 async def ensure_migrator_metadata(conn: asyncpg.Connection) -> None:
-    """Create migrator-owned metadata tables and revoke PUBLIC access."""
-    await conn.execute(
-        """
-        CREATE TABLE IF NOT EXISTS schema_migrations (
-            version TEXT PRIMARY KEY,
-            checksum TEXT NOT NULL,
-            applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-        )
-        """
+    """Verify ownership, create missing migrator metadata tables, and revoke PUBLIC access."""
+    expected_owner_oid = int(
+        await conn.fetchval("SELECT oid FROM pg_roles WHERE rolname = current_user")
     )
-    await conn.execute(
-        """
-        CREATE TABLE IF NOT EXISTS managed_db_roles (
-            purpose TEXT PRIMARY KEY,
-            role_name TEXT NOT NULL UNIQUE,
-            role_oid OID NOT NULL UNIQUE,
-            recorded_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-            CONSTRAINT managed_db_roles_purpose_valid
-                CHECK (purpose IN ('scanner', 'investigation_api')),
-            CONSTRAINT managed_db_roles_name_nonempty CHECK (btrim(role_name) <> '')
+    # Verify ALL metadata objects before creating or modifying any of them.
+    existing: dict[str, bool] = {}
+    for table_name in _METADATA_TABLES:
+        existing[table_name] = await _verify_metadata_table(
+            conn,
+            table_name=table_name,
+            expected_owner_oid=expected_owner_oid,
         )
-        """
-    )
-    await conn.execute("REVOKE ALL ON TABLE schema_migrations, managed_db_roles FROM PUBLIC")
+
+    async with conn.transaction():
+        if not existing["schema_migrations"]:
+            await conn.execute(
+                """
+                CREATE TABLE public.schema_migrations (
+                    version TEXT PRIMARY KEY,
+                    checksum TEXT NOT NULL,
+                    applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                )
+                """
+            )
+        if not existing["managed_db_roles"]:
+            await conn.execute(
+                """
+                CREATE TABLE public.managed_db_roles (
+                    purpose TEXT PRIMARY KEY,
+                    role_name TEXT NOT NULL UNIQUE,
+                    role_oid OID NOT NULL UNIQUE,
+                    recorded_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                    CONSTRAINT managed_db_roles_purpose_valid
+                        CHECK (purpose IN ('scanner', 'investigation_api')),
+                    CONSTRAINT managed_db_roles_name_nonempty CHECK (btrim(role_name) <> '')
+                )
+                """
+            )
+        await conn.execute(
+            "REVOKE ALL ON TABLE public.schema_migrations, public.managed_db_roles FROM PUBLIC"
+        )
 
 
 async def apply_migrations(
@@ -85,7 +143,7 @@ async def apply_migrations(
     await ensure_migrator_metadata(conn)
     applied: list[str] = []
 
-    existing_rows = await conn.fetch("SELECT version, checksum FROM schema_migrations")
+    existing_rows = await conn.fetch("SELECT version, checksum FROM public.schema_migrations")
     existing = {row["version"]: row["checksum"] for row in existing_rows}
 
     for version, sql_text, checksum in migration_files:
@@ -97,7 +155,7 @@ async def apply_migrations(
         async with conn.transaction():
             await conn.execute(sql_text)
             await conn.execute(
-                "INSERT INTO schema_migrations (version, checksum) VALUES ($1, $2)",
+                "INSERT INTO public.schema_migrations (version, checksum) VALUES ($1, $2)",
                 version,
                 checksum,
             )
@@ -140,11 +198,11 @@ async def _ensure_safe_managed_role(
         role_name,
     )
     by_purpose = await conn.fetchrow(
-        "SELECT purpose, role_name, role_oid FROM managed_db_roles WHERE purpose = $1",
+        "SELECT purpose, role_name, role_oid FROM public.managed_db_roles WHERE purpose = $1",
         purpose,
     )
     by_name = await conn.fetchrow(
-        "SELECT purpose, role_name, role_oid FROM managed_db_roles WHERE role_name = $1",
+        "SELECT purpose, role_name, role_oid FROM public.managed_db_roles WHERE role_name = $1",
         role_name,
     )
 
@@ -228,7 +286,7 @@ async def _create_or_update_role(
         role_oid = await conn.fetchval("SELECT oid FROM pg_roles WHERE rolname = $1", role_name)
         await conn.execute(
             """
-            INSERT INTO managed_db_roles (purpose, role_name, role_oid)
+            INSERT INTO public.managed_db_roles (purpose, role_name, role_oid)
             VALUES ($1, $2, $3)
             """,
             purpose,
@@ -276,8 +334,8 @@ async def _apply_role_grants(
             for tmpl in table_grants
         ],
         await conn.fetchval(
-            "SELECT format('REVOKE ALL ON TABLE schema_migrations, managed_db_roles FROM %I', "
-            "$1::text)",
+            "SELECT format('REVOKE ALL ON TABLE public.schema_migrations, "
+            "public.managed_db_roles FROM %I', $1::text)",
             role_name,
         ),
     ]

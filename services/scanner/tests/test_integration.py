@@ -764,6 +764,158 @@ def test_ordinary_login_collision_and_atomic_rollback_and_oid_mismatch() -> None
         _psql_exec(f"DROP ROLE IF EXISTS {tmp_api};")
 
 
+def _psql_db(sql: str, *, dbname: str, user: str = PG_USER) -> subprocess.CompletedProcess[str]:
+    cmd = ["docker", "compose"]
+    if COMPOSE_PROJECT:
+        cmd.extend(["-p", COMPOSE_PROJECT])
+    cmd.extend(["exec", "-T", "postgres", "psql", "-w", "-U", user, "-d", dbname, "-tAc", sql])
+    return subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=30)
+
+
+@pytest.mark.parametrize("metadata_table", ["managed_db_roles", "schema_migrations"])
+def test_metadata_table_owned_by_unrelated_role_stops_without_mutation(
+    metadata_table: str,
+) -> None:
+    if not COMPOSE_PROJECT:
+        pytest.skip("Requires SCANNER_TEST_COMPOSE_PROJECT")
+
+    suffix = uuid4().hex[:6]
+    tmp_db = f"meta_own_{suffix}"
+    unrel_owner = f"meta_owner_{suffix}"
+    scan_role = f"meta_scan_{suffix}"
+    api_role = f"meta_api_{suffix}"
+    old_scan_pw = f"old_scan_{uuid4().hex[:8]}"
+    new_scan_pw = f"new_scan_{uuid4().hex[:8]}"
+    old_api_pw = f"old_api_{uuid4().hex[:8]}"
+    new_api_pw = f"new_api_{uuid4().hex[:8]}"
+
+    try:
+        assert _psql_exec(f"CREATE DATABASE {tmp_db};").returncode == 0
+        assert (
+            _psql_exec(
+                f"CREATE ROLE {unrel_owner} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE "
+                f"PASSWORD 'owner_{suffix}'; "
+                f"CREATE ROLE {scan_role} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE "
+                f"PASSWORD '{old_scan_pw}'; "
+                f"CREATE ROLE {api_role} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE "
+                f"PASSWORD '{old_api_pw}';"
+            ).returncode
+            == 0
+        )
+
+        # Create same-named metadata table owned by unrelated ordinary role with PUBLIC grant.
+        if metadata_table == "managed_db_roles":
+            create_sql = (
+                "CREATE TABLE public.managed_db_roles ("
+                "purpose TEXT PRIMARY KEY, role_name TEXT UNIQUE, role_oid OID UNIQUE); "
+                f"ALTER TABLE public.managed_db_roles OWNER TO {unrel_owner}; "
+                "GRANT SELECT ON TABLE public.managed_db_roles TO PUBLIC;"
+            )
+        else:
+            create_sql = (
+                "CREATE TABLE public.schema_migrations ("
+                "version TEXT PRIMARY KEY, checksum TEXT NOT NULL); "
+                f"ALTER TABLE public.schema_migrations OWNER TO {unrel_owner}; "
+                "GRANT SELECT ON TABLE public.schema_migrations TO PUBLIC;"
+            )
+        assert _psql_db(create_sql, dbname=tmp_db).returncode == 0
+
+        owner_before_res = _psql_db(
+            "SELECT pg_get_userbyid(c.relowner) || ':' || c.relkind::text || ':' || "
+            "coalesce(c.relacl::text, '') "
+            "FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
+            f"WHERE n.nspname = 'public' AND c.relname = '{metadata_table}';",
+            dbname=tmp_db,
+        )
+        assert owner_before_res.returncode == 0, owner_before_res.stderr
+        owner_before = owner_before_res.stdout.strip()
+
+        res = subprocess.run(
+            [
+                "docker",
+                "compose",
+                "-p",
+                COMPOSE_PROJECT,
+                "run",
+                "--rm",
+                "-e",
+                f"MIGRATION_POSTGRES_DB={tmp_db}",
+                "-e",
+                f"SCANNER_DB_USER={scan_role}",
+                "-e",
+                f"SCANNER_DB_PASSWORD={new_scan_pw}",
+                "-e",
+                f"API_DB_USER={api_role}",
+                "-e",
+                f"API_DB_PASSWORD={new_api_pw}",
+                "scanner-migrate",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=60,
+        )
+        assert res.returncode != 0
+        assert "migration_failed" in res.stderr
+        assert "Traceback" not in res.stderr
+        assert new_scan_pw not in res.stderr
+        assert new_api_pw not in res.stderr
+
+        # Metadata table ownership and grants remain intact.
+        owner_after_res = _psql_db(
+            "SELECT pg_get_userbyid(c.relowner) || ':' || c.relkind::text || ':' || "
+            "coalesce(c.relacl::text, '') "
+            "FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
+            f"WHERE n.nspname = 'public' AND c.relname = '{metadata_table}';",
+            dbname=tmp_db,
+        )
+        assert owner_after_res.returncode == 0, owner_after_res.stderr
+        owner_after = owner_after_res.stdout.strip()
+        assert owner_after == owner_before
+        assert owner_after.startswith(f"{unrel_owner}:r:")
+
+        # Neither companion metadata table was created prematurely.
+        other_table = (
+            "schema_migrations" if metadata_table == "managed_db_roles" else "managed_db_roles"
+        )
+        other_exists = _psql_db(
+            f"SELECT to_regclass('public.{other_table}') IS NOT NULL;",
+            dbname=tmp_db,
+        ).stdout.strip()
+        assert other_exists == "f"
+
+        # Both runtime credentials remain unchanged over SCRAM TCP auth.
+        assert (
+            _psql_tcp_auth(
+                "SELECT 1;", user=scan_role, password=old_scan_pw, dbname=tmp_db
+            ).returncode
+            == 0
+        )
+        assert (
+            _psql_tcp_auth(
+                "SELECT 1;", user=scan_role, password=new_scan_pw, dbname=tmp_db
+            ).returncode
+            != 0
+        )
+        assert (
+            _psql_tcp_auth(
+                "SELECT 1;", user=api_role, password=old_api_pw, dbname=tmp_db
+            ).returncode
+            == 0
+        )
+        assert (
+            _psql_tcp_auth(
+                "SELECT 1;", user=api_role, password=new_api_pw, dbname=tmp_db
+            ).returncode
+            != 0
+        )
+    finally:
+        _psql_exec(f"DROP DATABASE IF EXISTS {tmp_db} WITH (FORCE);")
+        _psql_exec(f"DROP ROLE IF EXISTS {unrel_owner};")
+        _psql_exec(f"DROP ROLE IF EXISTS {scan_role};")
+        _psql_exec(f"DROP ROLE IF EXISTS {api_role};")
+
+
 def test_role_collision_guards_reject_admin_cross_role_and_privileged_roles() -> None:
     if not COMPOSE_PROJECT:
         pytest.skip("Requires SCANNER_TEST_COMPOSE_PROJECT")
