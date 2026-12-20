@@ -539,14 +539,16 @@
   .nav {
     width: 100%;
     justify-content: space-between;
+    gap: 8px;
   }
 
   .navLink {
-    font-size: 0.875rem;
+    font-size: 0.8125rem;
+    padding: 6px 2px;
   }
 
   .navCta {
-    padding: 9px 14px;
-    font-size: 0.8125rem;
+    padding: 8px 11px;
+    font-size: 0.78125rem;
   }
 }

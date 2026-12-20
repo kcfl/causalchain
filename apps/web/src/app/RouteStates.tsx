@@ -7,9 +7,17 @@ const LazyLandingPage = lazy(() =>
 const LazyConsolePage = lazy(() =>
   import('../features/console/ConsolePage').then((mod) => ({ default: mod.ConsolePage })),
 );
+const LazyTrackingPage = lazy(() =>
+  import('../features/tracking/TrackingPage').then((mod) => ({ default: mod.TrackingPage })),
+);
 
-function RouteFallback({ surface }: { surface: 'landing' | 'console' }) {
+function RouteFallback({ surface }: { surface: 'landing' | 'console' | 'tracking' }) {
   const isConsole = surface === 'console';
+  const label = isConsole
+    ? 'Loading console…'
+    : surface === 'tracking'
+      ? 'Loading tracking…'
+      : 'Loading CausalChain…';
   return (
     <div
       style={{
@@ -25,12 +33,12 @@ function RouteFallback({ surface }: { surface: 'landing' | 'console' }) {
       role="status"
       aria-live="polite"
     >
-      {isConsole ? 'Loading console…' : 'Loading CausalChain…'}
+      {label}
     </div>
   );
 }
 
-function RouteError({ surface }: { surface: 'landing' | 'console' }) {
+function RouteError({ surface }: { surface: 'landing' | 'console' | 'tracking' }) {
   const isConsole = surface === 'console';
   return (
     <main
@@ -84,6 +92,16 @@ export function ConsoleRoute() {
     <ErrorBoundary fallback={<RouteError surface="console" />}>
       <Suspense fallback={<RouteFallback surface="console" />}>
         <LazyConsolePage />
+      </Suspense>
+    </ErrorBoundary>
+  );
+}
+
+export function TrackingRoute() {
+  return (
+    <ErrorBoundary fallback={<RouteError surface="tracking" />}>
+      <Suspense fallback={<RouteFallback surface="tracking" />}>
+        <LazyTrackingPage />
       </Suspense>
     </ErrorBoundary>
   );
