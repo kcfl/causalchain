@@ -8,18 +8,24 @@ import subprocess
 import sys
 from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
+from uuid import uuid4
 
+import asyncpg
 import pytest
+from httpx import ASGITransport, AsyncClient
 from pydantic import ValidationError
 
 from app.config import Settings
+from app.db import DatabaseUnavailableError
 from app.events import EventType, canonical_request_hash, is_transition_allowed, normalize_utc
+from app.main import create_app, get_repository
 from app.models import (
     AppendEventRequest,
     CreateShipmentRequest,
     validate_idempotency_key,
     validate_tracking_id,
 )
+from app.repository import ShipmentRepository
 
 
 def test_valid_lifecycle_and_repeated_facility_visits() -> None:
@@ -143,3 +149,124 @@ def test_uvicorn_startup_invalid_config_exits_cleanly_without_traceback() -> Non
     assert json_lines
     payload = json.loads(json_lines[0])
     assert payload["event"] == "config_validation_failed"
+
+
+class _DummyTx:
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *_args):
+        return False
+
+
+class _UniqueConflictConn:
+    def transaction(self) -> _DummyTx:
+        return _DummyTx()
+
+    async def execute(self, *_args, **_kwargs) -> str:
+        raise asyncpg.UniqueViolationError("duplicate key value")
+
+
+class _AcquireCtx:
+    def __init__(self, conn):
+        self._conn = conn
+
+    async def __aenter__(self):
+        return self._conn
+
+    async def __aexit__(self, *_args):
+        return False
+
+
+class _FakePool:
+    def __init__(self, conn):
+        self._conn = conn
+
+    def acquire(self, timeout: float):
+        return _AcquireCtx(self._conn)
+
+
+class _FakeDB:
+    def __init__(self, conn):
+        self._pool = _FakePool(conn)
+
+    async def require_pool(self):
+        return self._pool
+
+
+@pytest.mark.parametrize(
+    ("replay_exc", "expected_detail", "expected_code"),
+    [
+        (ConnectionResetError("lost socket secret_pw"), "unavailable", "DATABASE_UNAVAILABLE"),
+        (TimeoutError("timed out secret_pw"), "timeout", "DATABASE_TIMEOUT"),
+        (
+            asyncpg.TooManyConnectionsError("pool exhausted secret_pw"),
+            "unavailable",
+            "DATABASE_UNAVAILABLE",
+        ),
+    ],
+)
+async def test_replay_transient_db_failure_returns_sanitized_503(
+    monkeypatch: pytest.MonkeyPatch,
+    replay_exc: Exception,
+    expected_detail: str,
+    expected_code: str,
+) -> None:
+    repo = ShipmentRepository(_FakeDB(_UniqueConflictConn()), timeout_seconds=1.0)  # type: ignore[arg-type]
+
+    async def broken_replay(*_args, **_kwargs):
+        raise replay_exc
+
+    monkeypatch.setattr(repo, "_fetch_created_replay", broken_replay)
+
+    app = create_app(settings=Settings())
+    app.dependency_overrides[get_repository] = lambda: repo
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        resp = await client.post(
+            "/api/v1/shipments",
+            headers={"Idempotency-Key": "replay-fail-key"},
+            json={
+                "tracking_id": "CC-REPLAY-001",
+                "origin_facility": "DEL",
+                "destination_facility": "MAA",
+            },
+        )
+    assert resp.status_code == 503
+    assert resp.json()["error_code"] == expected_code
+    assert "secret_pw" not in resp.text
+    assert "Traceback" not in resp.text
+    with pytest.raises(DatabaseUnavailableError, match=expected_detail):
+        await repo.create_shipment(
+            CreateShipmentRequest(
+                tracking_id="CC-REPLAY-001",
+                origin_facility="DEL",
+                destination_facility="MAA",
+            ),
+            idempotency_key="replay-fail-key",
+            correlation_id=uuid4(),
+        )
+
+
+async def test_fetch_created_replay_missing_event_row_raises_unavailable() -> None:
+    class _PartialReplayConn:
+        async def fetchrow(self, sql: str, *_args, **_kwargs):
+            if "FROM shipments" in sql:
+                return {
+                    "id": uuid4(),
+                    "tracking_id": "CC-PART-001",
+                    "origin_facility": "DEL",
+                    "destination_facility": "MAA",
+                    "schema_version": 1,
+                    "created_at": datetime.now(UTC),
+                    "metadata": {},
+                    "request_hash": "abc",
+                }
+            return None
+
+    repo = ShipmentRepository(_FakeDB(_PartialReplayConn()), timeout_seconds=1.0)  # type: ignore[arg-type]
+    with pytest.raises(DatabaseUnavailableError, match="unavailable"):
+        await repo._fetch_created_replay(
+            _FakePool(_PartialReplayConn()),  # type: ignore[arg-type]
+            idempotency_key="k1",
+            request_hash="abc",
+        )

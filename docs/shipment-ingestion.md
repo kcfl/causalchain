@@ -70,6 +70,8 @@ Phase 3B.1 rejects invalid transitions against the latest persisted `sequence` a
 
 - **Migration runner (`scanner-migrate`)**: One-shot container running `python -m app.migrate` under an advisory lock with admin credentials (`MIGRATION_POSTGRES_*`). Re-running against an existing database is safe (`docker compose run --rm scanner-migrate`) without recreating containers or volumes.
 - **Runtime role (`scanner_app`)**: Provisioned with `NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION`, `USAGE` only on schema `public`, and `SELECT, INSERT` only on `shipments`, `shipment_events`, `shipment_outbox` (`UPDATE`, `DELETE`, `TRUNCATE`, DDL, and `schema_migrations` access revoked).
+- **Investigation role (`api_readonly`)**: Provisioned for `services/api` with `SELECT` only on `shipments`, `shipment_events`, `shipment_outbox` (`INSERT`, `UPDATE`, `DELETE`, `TRUNCATE`, DDL, and `schema_migrations` access revoked).
+- **Role-collision protection**: `scanner-migrate` enforces distinct `MIGRATION_POSTGRES_USER`, `SCANNER_DB_USER`, and `API_DB_USER`, rejects `pg_*` prefixes, and refuses to alter any existing privileged, database-owning, object-owning, or membership-holding role.
 
 ## Local Startup & Example Requests
 

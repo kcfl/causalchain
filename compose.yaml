@@ -55,8 +55,8 @@ services:
       CAUSALCHAIN_POSTGRES_HOST: postgres
       CAUSALCHAIN_POSTGRES_PORT: "5432"
       CAUSALCHAIN_POSTGRES_DB: ${POSTGRES_DB:-causalchain}
-      CAUSALCHAIN_POSTGRES_USER: ${POSTGRES_USER:-causalchain}
-      CAUSALCHAIN_POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-causalchain_local_dev}
+      CAUSALCHAIN_POSTGRES_USER: ${API_DB_USER:-api_readonly}
+      CAUSALCHAIN_POSTGRES_PASSWORD: ${API_DB_PASSWORD:-api_readonly_local_dev}
       CAUSALCHAIN_REDIS_URL: ${CAUSALCHAIN_REDIS_URL:-redis://redis:6379/0}
     ports:
       - "127.0.0.1:${API_PORT:-8000}:8000"
@@ -65,6 +65,8 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+      scanner-migrate:
+        condition: service_completed_successfully
     networks:
       - internal
     restart: unless-stopped
@@ -101,6 +103,8 @@ services:
       MIGRATION_POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-causalchain_local_dev}
       SCANNER_DB_USER: ${SCANNER_DB_USER:-scanner_app}
       SCANNER_DB_PASSWORD: ${SCANNER_DB_PASSWORD:-scanner_local_dev}
+      API_DB_USER: ${API_DB_USER:-api_readonly}
+      API_DB_PASSWORD: ${API_DB_PASSWORD:-api_readonly_local_dev}
     depends_on:
       postgres:
         condition: service_healthy

@@ -27,6 +27,7 @@ PG_PASSWORD = os.getenv("POSTGRES_PASSWORD", "causalchain_local_dev")
 PG_DB = os.getenv("POSTGRES_DB", "causalchain")
 SCANNER_DB_USER = os.getenv("SCANNER_DB_USER", "scanner_app")
 SCANNER_DB_PASSWORD = os.getenv("SCANNER_DB_PASSWORD", "scanner_local_dev")
+API_DB_USER = os.getenv("API_DB_USER", "api_readonly")
 
 pytestmark = pytest.mark.integration
 
@@ -408,6 +409,216 @@ def test_redis_outage_does_not_block_scanner_and_pg_outage_recovers() -> None:
         check=True,
     ).stdout.strip()
     assert started_before == started_after
+
+
+def test_investigation_role_is_strictly_read_only() -> None:
+    if not COMPOSE_PROJECT:
+        pytest.skip("Requires SCANNER_TEST_COMPOSE_PROJECT to run psql checks")
+
+    tid = _tracking_id("CC-RO")
+    with httpx.Client() as client:
+        assert _create_shipment(client, tid, f"ro-create-{tid}").status_code == 201
+
+    assert _psql_exec("SELECT count(*) FROM shipments;", user=API_DB_USER).returncode == 0
+    assert _psql_exec("SELECT count(*) FROM shipment_events;", user=API_DB_USER).returncode == 0
+    assert _psql_exec("SELECT count(*) FROM shipment_outbox;", user=API_DB_USER).returncode == 0
+
+    for denied_sql in (
+        f"INSERT INTO shipments (id, tracking_id, origin_facility, destination_facility, "
+        f"idempotency_key, request_hash, schema_version, created_at, metadata) "
+        f"VALUES ('{uuid4()}', 'CC-DENY-1', 'DEL', 'MAA', 'k-{uuid4().hex[:6]}', 'h', 1, "
+        f"NOW(), '{{}}'::jsonb);",
+        "UPDATE shipments SET origin_facility = 'XXX';",
+        "DELETE FROM shipments;",
+        "TRUNCATE shipments CASCADE;",
+        "CREATE TABLE api_unauthorized_test(id int);",
+        "SELECT count(*) FROM schema_migrations;",
+    ):
+        res = _psql_exec(denied_sql, user=API_DB_USER)
+        assert res.returncode != 0, f"Expected denial for {API_DB_USER}: {denied_sql}"
+
+
+def test_role_collision_guards_reject_admin_cross_role_and_privileged_roles() -> None:
+    if not COMPOSE_PROJECT:
+        pytest.skip("Requires SCANNER_TEST_COMPOSE_PROJECT")
+
+    # 1. SCANNER_DB_USER == MIGRATION_POSTGRES_USER (admin)
+    same_admin = subprocess.run(
+        [
+            "docker",
+            "compose",
+            "-p",
+            COMPOSE_PROJECT,
+            "run",
+            "--rm",
+            "-e",
+            f"SCANNER_DB_USER={PG_USER}",
+            "scanner-migrate",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+    )
+    assert same_admin.returncode != 0
+    assert "migration_failed" in same_admin.stderr
+    assert "Traceback" not in same_admin.stderr
+
+    # 2. API_DB_USER == SCANNER_DB_USER (cross-role collision)
+    cross_role = subprocess.run(
+        [
+            "docker",
+            "compose",
+            "-p",
+            COMPOSE_PROJECT,
+            "run",
+            "--rm",
+            "-e",
+            f"API_DB_USER={SCANNER_DB_USER}",
+            "scanner-migrate",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+    )
+    assert cross_role.returncode != 0
+    assert "migration_failed" in cross_role.stderr
+    assert "Traceback" not in cross_role.stderr
+
+    # 3. Pre-existing unrelated privileged role must never be downgraded
+    priv_role = f"priv_collision_{uuid4().hex[:6]}"
+    try:
+        assert (
+            _psql_exec(
+                f"CREATE ROLE {priv_role} LOGIN SUPERUSER PASSWORD 'tmp_test_pw';"
+            ).returncode
+            == 0
+        )
+        collide_priv = subprocess.run(
+            [
+                "docker",
+                "compose",
+                "-p",
+                COMPOSE_PROJECT,
+                "run",
+                "--rm",
+                "-e",
+                f"SCANNER_DB_USER={priv_role}",
+                "scanner-migrate",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=60,
+        )
+        assert collide_priv.returncode != 0
+        assert "migration_failed" in collide_priv.stderr
+        assert "Traceback" not in collide_priv.stderr
+        still_super = _psql_exec(
+            f"SELECT rolsuper FROM pg_roles WHERE rolname = '{priv_role}';"
+        ).stdout.strip()
+        assert still_super == "t"
+    finally:
+        _psql_exec(f"DROP ROLE IF EXISTS {priv_role};")
+
+
+def test_http_rollback_leaves_no_orphan_shipment_event_or_outbox() -> None:
+    if not COMPOSE_PROJECT:
+        pytest.skip("Requires SCANNER_TEST_COMPOSE_PROJECT")
+
+    tid_create = _tracking_id("CC-HTTPRB-C")
+    tid_event = _tracking_id("CC-HTTPRB-E")
+    with httpx.Client() as client:
+        valid = _create_shipment(client, tid_event, f"httprb-init-{tid_event}")
+        assert valid.status_code == 201
+        valid_sid = valid.json()["shipment"]["id"]
+
+        # Trigger fails outbox insert for tid_create and tid_event only
+        setup_sql = (
+            "CREATE OR REPLACE FUNCTION fail_test_outbox() RETURNS TRIGGER AS $$ "
+            "DECLARE v_tid TEXT; "
+            "BEGIN "
+            "  SELECT s.tracking_id INTO v_tid FROM shipment_events e "
+            "  JOIN shipments s ON s.id = e.shipment_id WHERE e.id = NEW.event_id; "
+            f"  IF v_tid IN ('{tid_create}', '{tid_event}') THEN "
+            "    RAISE EXCEPTION 'simulated outbox failure secret_sql_marker'; "
+            "  END IF; "
+            "  RETURN NEW; "
+            "END; $$ LANGUAGE plpgsql; "
+            "DROP TRIGGER IF EXISTS trg_fail_test_outbox ON shipment_outbox; "
+            "CREATE TRIGGER trg_fail_test_outbox BEFORE INSERT ON shipment_outbox "
+            "FOR EACH ROW EXECUTE FUNCTION fail_test_outbox();"
+        )
+        assert _psql_exec(setup_sql).returncode == 0
+        try:
+            # 1. HTTP create rollback
+            r_create = _create_shipment(client, tid_create, f"httprb-c-{tid_create}")
+            assert r_create.status_code == 500
+            assert "secret_sql_marker" not in r_create.text
+            assert "Traceback" not in r_create.text
+            assert (
+                _psql_exec(
+                    f"SELECT count(*) FROM shipments WHERE tracking_id = '{tid_create}';"
+                ).stdout.strip()
+                == "0"
+            )
+
+            # 2. HTTP event append rollback (must not leave orphan event or poison key)
+            evt_key = f"httprb-e-{tid_event}"
+            evt_payload = {
+                "event_type": "PICKED_UP",
+                "facility_id": "DEL",
+                "occurred_at": "2026-12-20T07:00:00Z",
+            }
+            r_evt = client.post(
+                f"{SCANNER_URL}/api/v1/shipments/{tid_event}/events",
+                headers={"Idempotency-Key": evt_key},
+                json=evt_payload,
+                timeout=5.0,
+            )
+            assert r_evt.status_code == 500
+            assert "secret_sql_marker" not in r_evt.text
+            assert "Traceback" not in r_evt.text
+            assert (
+                _psql_exec(
+                    f"SELECT count(*) FROM shipment_events WHERE shipment_id = '{valid_sid}';"
+                ).stdout.strip()
+                == "1"
+            )
+            assert (
+                _psql_exec(
+                    "SELECT count(*) FROM shipment_outbox o JOIN shipment_events e "
+                    f"ON e.id = o.event_id WHERE e.shipment_id = '{valid_sid}';"
+                ).stdout.strip()
+                == "1"
+            )
+        finally:
+            _psql_exec("DROP TRIGGER IF EXISTS trg_fail_test_outbox ON shipment_outbox;")
+            _psql_exec("DROP FUNCTION IF EXISTS fail_test_outbox();")
+
+        # 3. Retrying the exact same Idempotency-Key after rollback must succeed cleanly
+        r_retry = client.post(
+            f"{SCANNER_URL}/api/v1/shipments/{tid_event}/events",
+            headers={"Idempotency-Key": evt_key},
+            json=evt_payload,
+            timeout=5.0,
+        )
+        assert r_retry.status_code == 201
+        assert r_retry.json()["event"]["sequence"] == 2
+        assert (
+            _psql_exec(
+                f"SELECT count(*) FROM shipment_events WHERE shipment_id = '{valid_sid}';"
+            ).stdout.strip()
+            == "2"
+        )
+        assert (
+            _psql_exec(
+                "SELECT count(*) FROM shipment_outbox o JOIN shipment_events e "
+                f"ON e.id = o.event_id WHERE e.shipment_id = '{valid_sid}';"
+            ).stdout.strip()
+            == "2"
+        )
 
 
 def test_events_survive_scanner_and_postgres_container_restart() -> None:

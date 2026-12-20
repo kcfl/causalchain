@@ -90,19 +90,82 @@ async def apply_migrations(
     return applied
 
 
-async def provision_runtime_role(
+async def _ensure_safe_target_role(
+    conn: asyncpg.Connection,
+    *,
+    role_name: str,
+    env_label: str,
+    forbidden_names: set[str],
+) -> bool:
+    """Validate target role name and refuse colliding with privileged/owning roles.
+
+    Returns True if the role already exists and is safe to manage, False if absent.
+    """
+    if not _ROLE_NAME_RE.match(role_name):
+        raise RuntimeError(f"Invalid {env_label} role name")
+    if role_name.startswith("pg_"):
+        raise RuntimeError(f"{env_label} cannot use reserved pg_* role prefix")
+
+    current_user = await conn.fetchval("SELECT current_user")
+    session_user = await conn.fetchval("SELECT session_user")
+    blocked = {name for name in (*forbidden_names, current_user, session_user) if name}
+    if role_name in blocked:
+        raise RuntimeError(f"Role collision detected for {env_label}")
+
+    role_row = await conn.fetchrow(
+        """
+        SELECT oid, rolsuper, rolcreatedb, rolcreaterole, rolbypassrls, rolreplication
+        FROM pg_roles
+        WHERE rolname = $1
+        """,
+        role_name,
+    )
+    if role_row is None:
+        return False
+
+    if any(
+        bool(role_row[flag])
+        for flag in ("rolsuper", "rolcreatedb", "rolcreaterole", "rolbypassrls", "rolreplication")
+    ):
+        raise RuntimeError(f"Refusing to alter existing privileged role for {env_label}")
+
+    owns_db = await conn.fetchval(
+        "SELECT 1 FROM pg_database WHERE datname = current_database() AND datdba = $1",
+        role_row["oid"],
+    )
+    if owns_db:
+        raise RuntimeError(f"Refusing to alter database-owning role for {env_label}")
+
+    owns_objects = await conn.fetchval(
+        """
+        SELECT 1
+        FROM pg_class c
+        JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE n.nspname = 'public' AND c.relowner = $1
+        LIMIT 1
+        """,
+        role_row["oid"],
+    )
+    if owns_objects:
+        raise RuntimeError(f"Refusing to alter object-owning role for {env_label}")
+
+    has_memberships = await conn.fetchval(
+        "SELECT 1 FROM pg_auth_members WHERE member = $1 LIMIT 1",
+        role_row["oid"],
+    )
+    if has_memberships:
+        raise RuntimeError(f"Refusing to alter role with inherited memberships for {env_label}")
+
+    return True
+
+
+async def _create_or_update_role(
     conn: asyncpg.Connection,
     *,
     role_name: str,
     role_password: str,
+    exists: bool,
 ) -> None:
-    """Create or update the least-privilege scanner runtime DB role."""
-    if not _ROLE_NAME_RE.match(role_name):
-        raise RuntimeError("Invalid SCANNER_DB_USER role name")
-    if not role_password:
-        raise RuntimeError("SCANNER_DB_PASSWORD must not be empty")
-
-    exists = await conn.fetchval("SELECT 1 FROM pg_roles WHERE rolname = $1", role_name)
     verb = "ALTER ROLE" if exists else "CREATE ROLE"
     role_sql = await conn.fetchval(
         f"SELECT format('{verb} %I LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE "  # noqa: S608
@@ -111,6 +174,31 @@ async def provision_runtime_role(
         role_password,
     )
     await conn.execute(role_sql)
+
+
+async def provision_runtime_role(
+    conn: asyncpg.Connection,
+    *,
+    role_name: str,
+    role_password: str,
+    forbidden_names: set[str] | None = None,
+) -> None:
+    """Create or update the least-privilege scanner runtime DB role."""
+    if not role_password:
+        raise RuntimeError("SCANNER_DB_PASSWORD must not be empty")
+
+    exists = await _ensure_safe_target_role(
+        conn,
+        role_name=role_name,
+        env_label="SCANNER_DB_USER",
+        forbidden_names=forbidden_names or set(),
+    )
+    await _create_or_update_role(
+        conn,
+        role_name=role_name,
+        role_password=role_password,
+        exists=exists,
+    )
 
     current_db = await conn.fetchval("SELECT current_database()")
     statements = [
@@ -144,7 +232,66 @@ async def provision_runtime_role(
     ]
     for stmt in statements:
         await conn.execute(stmt)
-    _log("runtime_role_provisioned", role=role_name, created=not bool(exists))
+    _log("runtime_role_provisioned", role=role_name, created=not exists)
+
+
+async def provision_investigation_role(
+    conn: asyncpg.Connection,
+    *,
+    role_name: str,
+    role_password: str,
+    forbidden_names: set[str] | None = None,
+) -> None:
+    """Create or update the strictly read-only investigation API DB role."""
+    if not role_password:
+        raise RuntimeError("API_DB_PASSWORD must not be empty")
+
+    exists = await _ensure_safe_target_role(
+        conn,
+        role_name=role_name,
+        env_label="API_DB_USER",
+        forbidden_names=forbidden_names or set(),
+    )
+    await _create_or_update_role(
+        conn,
+        role_name=role_name,
+        role_password=role_password,
+        exists=exists,
+    )
+
+    current_db = await conn.fetchval("SELECT current_database()")
+    statements = [
+        await conn.fetchval(
+            "SELECT format('GRANT CONNECT ON DATABASE %I TO %I', $1::text, $2::text)",
+            current_db,
+            role_name,
+        ),
+        await conn.fetchval(
+            "SELECT format('GRANT USAGE ON SCHEMA public TO %I', $1::text)",
+            role_name,
+        ),
+        await conn.fetchval(
+            "SELECT format('REVOKE CREATE ON SCHEMA public FROM %I', $1::text)",
+            role_name,
+        ),
+        await conn.fetchval(
+            "SELECT format('GRANT SELECT ON TABLE shipments, shipment_events, "
+            "shipment_outbox TO %I', $1::text)",
+            role_name,
+        ),
+        await conn.fetchval(
+            "SELECT format('REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE shipments, "
+            "shipment_events, shipment_outbox FROM %I', $1::text)",
+            role_name,
+        ),
+        await conn.fetchval(
+            "SELECT format('REVOKE ALL ON TABLE schema_migrations FROM %I', $1::text)",
+            role_name,
+        ),
+    ]
+    for stmt in statements:
+        await conn.execute(stmt)
+    _log("investigation_role_provisioned", role=role_name, created=not exists)
 
 
 async def _run() -> None:
@@ -153,9 +300,16 @@ async def _run() -> None:
     database = _require_env("MIGRATION_POSTGRES_DB")
     user = _require_env("MIGRATION_POSTGRES_USER")
     password = _require_env("MIGRATION_POSTGRES_PASSWORD")
-    runtime_user = _require_env("SCANNER_DB_USER")
-    runtime_password = _require_env("SCANNER_DB_PASSWORD")
+    scanner_user = _require_env("SCANNER_DB_USER")
+    scanner_password = _require_env("SCANNER_DB_PASSWORD")
+    api_user = _require_env("API_DB_USER")
+    api_password = _require_env("API_DB_PASSWORD")
     timeout = float(os.getenv("MIGRATION_TIMEOUT_SECONDS", "10.0"))
+
+    if len({user, scanner_user, api_user}) != 3:
+        raise RuntimeError(
+            "MIGRATION_POSTGRES_USER, SCANNER_DB_USER, and API_DB_USER must all be distinct"
+        )
 
     conn = await asyncio.wait_for(
         asyncpg.connect(
@@ -173,8 +327,15 @@ async def _run() -> None:
         applied = await apply_migrations(conn)
         await provision_runtime_role(
             conn,
-            role_name=runtime_user,
-            role_password=runtime_password,
+            role_name=scanner_user,
+            role_password=scanner_password,
+            forbidden_names={user, api_user},
+        )
+        await provision_investigation_role(
+            conn,
+            role_name=api_user,
+            role_password=api_password,
+            forbidden_names={user, scanner_user},
         )
         _log("migrations_complete", applied_count=len(applied), applied=applied)
     finally:

@@ -27,6 +27,14 @@ from app.models import (
     ShipmentRecord,
 )
 
+_TRANSIENT_DB_ERRORS = (
+    TimeoutError,
+    OSError,
+    asyncpg.PostgresConnectionError,
+    asyncpg.InterfaceError,
+    asyncpg.TooManyConnectionsError,
+)
+
 
 class ConflictError(Exception):
     """Raised on idempotency mismatch, duplicate tracking_id, or invalid transition."""
@@ -137,6 +145,8 @@ class ShipmentRepository:
                 shipment_row["id"],
                 timeout=self._timeout,
             )
+            if event_row is None:
+                raise DatabaseUnavailableError("unavailable")
             outbox_row = await conn.fetchrow(
                 """
                 SELECT id, event_id, status, created_at, published_at, attempt_count
@@ -157,6 +167,8 @@ class ShipmentRepository:
                 shipment_row["id"],
                 timeout=self._timeout,
             )
+            if outbox_row is None or latest_row is None:
+                raise DatabaseUnavailableError("unavailable")
             return ShipmentCreatedResponse(
                 replayed=True,
                 shipment=ShipmentRecord(
@@ -257,17 +269,15 @@ class ShipmentRepository:
                         timeout=self._timeout,
                     )
         except asyncpg.UniqueViolationError:
-            return await self._fetch_created_replay(
-                pool,
-                idempotency_key=idempotency_key,
-                request_hash=request_hash,
-            )
-        except (
-            TimeoutError,
-            OSError,
-            asyncpg.PostgresConnectionError,
-            asyncpg.InterfaceError,
-        ) as e:
+            try:
+                return await self._fetch_created_replay(
+                    pool,
+                    idempotency_key=idempotency_key,
+                    request_hash=request_hash,
+                )
+            except _TRANSIENT_DB_ERRORS as replay_exc:
+                await self._run_db_error_guard(replay_exc)
+        except _TRANSIENT_DB_ERRORS as e:
             await self._run_db_error_guard(e)
 
         return ShipmentCreatedResponse(
@@ -372,6 +382,8 @@ class ShipmentRepository:
                             existing_event["id"],
                             timeout=self._timeout,
                         )
+                        if outbox_row is None:
+                            raise DatabaseUnavailableError("unavailable")
                         return EventCreatedResponse(
                             replayed=True,
                             tracking_id=tracking_id,
@@ -439,12 +451,7 @@ class ShipmentRepository:
                         now,
                         timeout=self._timeout,
                     )
-        except (
-            TimeoutError,
-            OSError,
-            asyncpg.PostgresConnectionError,
-            asyncpg.InterfaceError,
-        ) as e:
+        except _TRANSIENT_DB_ERRORS as e:
             await self._run_db_error_guard(e)
 
         return EventCreatedResponse(
@@ -494,12 +501,7 @@ class ShipmentRepository:
                     tracking_id,
                     timeout=self._timeout,
                 )
-        except (
-            TimeoutError,
-            OSError,
-            asyncpg.PostgresConnectionError,
-            asyncpg.InterfaceError,
-        ) as e:
+        except _TRANSIENT_DB_ERRORS as e:
             await self._run_db_error_guard(e)
         if row is None:
             raise NotFoundError(tracking_id)
@@ -540,12 +542,7 @@ class ShipmentRepository:
                     ),
                     timeout=self._timeout,
                 )
-        except (
-            TimeoutError,
-            OSError,
-            asyncpg.PostgresConnectionError,
-            asyncpg.InterfaceError,
-        ) as e:
+        except _TRANSIENT_DB_ERRORS as e:
             await self._run_db_error_guard(e)
         events = [_row_to_event(r) for r in rows]
         return ShipmentEventsResponse(

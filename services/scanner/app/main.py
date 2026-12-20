@@ -168,6 +168,17 @@ def create_app(
             ).model_dump(),
         )
 
+    @application.exception_handler(Exception)
+    async def _handle_unexpected(_req: Request, exc: Exception) -> JSONResponse:
+        logger.error("unhandled_request_error", extra={"error_type": type(exc).__name__})
+        return JSONResponse(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            content=ErrorResponse(
+                detail="Internal server error.",
+                error_code="INTERNAL_ERROR",
+            ).model_dump(),
+        )
+
     @application.get("/health/live", response_model=LiveResponse, tags=["health"])
     async def health_live(cfg_dep: Settings = Depends(get_settings)) -> LiveResponse:
         return LiveResponse(status="alive", service=cfg_dep.app_name)

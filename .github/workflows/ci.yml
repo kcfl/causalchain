@@ -124,6 +124,7 @@ jobs:
       - name: Run scanner integration tests
         working-directory: services/scanner
         env:
+          API_TEST_BASE_URL: http://127.0.0.1:8000
           SCANNER_TEST_BASE_URL: http://127.0.0.1:8001
           SCANNER_TEST_COMPOSE_PROJECT: causalchain-ci
         run: uv run pytest -v -m integration
