@@ -61,13 +61,17 @@ test('landing shows immediate poster, renders 3D PAX, handles rapid interactions
   await expect(stage).toHaveAttribute('data-webgl-ready', 'true', { timeout: 15_000 });
   await page.waitForTimeout(900);
 
-  // Rapid repeated interactions must cycle cleanly without throwing or locking pose
+  // Rapid repeated interactions must cycle cleanly without throwing or locking pose.
+  // Wait for auto-return to idle before firing a 50ms two-click burst so slow software WebGL cannot outlast the 2.3s timer.
   const paxTarget = page.getByRole('button', { name: /Interact with PAX/i });
   await paxTarget.click();
   await expect(stage).toHaveAttribute('data-pax-emotion', 'curious');
-  await paxTarget.click();
-  await expect(stage).toHaveAttribute('data-pax-emotion', 'surprised');
-  await paxTarget.click();
+  await expect(stage).toHaveAttribute('data-pax-emotion', 'idle', { timeout: 5_000 });
+  await paxTarget.evaluate((el) => {
+    (el as HTMLButtonElement).click();
+    window.setTimeout(() => (el as HTMLButtonElement).click(), 50);
+  });
+  await expect(stage).toHaveAttribute('data-pax-emotion', 'surprised', { timeout: 5_000 });
   await paxTarget.click();
   await page.waitForTimeout(300);
 
