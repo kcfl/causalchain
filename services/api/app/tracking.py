@@ -104,40 +104,42 @@ class TrackingRepository:
             if pool is None:
                 raise TrackingUnavailableError("unavailable")
             async with pool.acquire(timeout=self._timeout) as conn:
-                proj = await conn.fetchrow(
-                    """
-                    SELECT shipment_id, tracking_id, origin_facility, destination_facility,
-                           current_status, current_facility, last_sequence,
-                           last_event_at, last_projected_at
-                    FROM tracking_projections
-                    WHERE tracking_id = $1
-                    """,
-                    tracking_id,
-                    timeout=self._timeout,
-                )
-                if proj is None:
-                    exists = await conn.fetchval(
-                        "SELECT 1 FROM shipments WHERE tracking_id = $1",
+                async with conn.transaction(isolation="repeatable_read", readonly=True):
+                    proj = await conn.fetchrow(
+                        """
+                        SELECT shipment_id, tracking_id, origin_facility, destination_facility,
+                               current_status, current_facility, last_sequence,
+                               last_event_at, last_projected_at
+                        FROM tracking_projections
+                        WHERE tracking_id = $1
+                        """,
                         tracking_id,
                         timeout=self._timeout,
                     )
-                    if exists:
-                        return TrackingProcessingResponse(
-                            tracking_id=tracking_id,
-                            status="PROCESSING",
+                    if proj is None:
+                        exists = await conn.fetchval(
+                            "SELECT 1 FROM shipments WHERE tracking_id = $1",
+                            tracking_id,
+                            timeout=self._timeout,
                         )
-                    return None
+                        if exists:
+                            return TrackingProcessingResponse(
+                                tracking_id=tracking_id,
+                                status="PROCESSING",
+                            )
+                        return None
 
-                event_rows = await conn.fetch(
-                    """
-                    SELECT event_id, sequence, event_type, facility_id, occurred_at, projected_at
-                    FROM tracking_events
-                    WHERE shipment_id = $1
-                    ORDER BY sequence ASC
-                    """,
-                    proj["shipment_id"],
-                    timeout=self._timeout,
-                )
+                    event_rows = await conn.fetch(
+                        """
+                        SELECT event_id, sequence, event_type, facility_id,
+                               occurred_at, projected_at
+                        FROM tracking_events
+                        WHERE shipment_id = $1
+                        ORDER BY sequence ASC
+                        """,
+                        proj["shipment_id"],
+                        timeout=self._timeout,
+                    )
                 if not event_rows:
                     raise TrackingUnavailableError("unavailable")
 
@@ -152,6 +154,19 @@ class TrackingRepository:
                     )
                     for row in event_rows
                 ]
+                latest = events[-1]
+                last_event_at = _to_utc(proj["last_event_at"])
+                if (
+                    latest.sequence != int(proj["last_sequence"])
+                    or latest.event_type != proj["current_status"]
+                    or latest.facility_id != proj["current_facility"]
+                    or latest.occurred_at != last_event_at
+                ):
+                    logger.error(
+                        "tracking_projection_inconsistent",
+                        extra={"tracking_id": tracking_id},
+                    )
+                    raise TrackingUnavailableError("unavailable")
                 return TrackingResponse(
                     tracking_id=proj["tracking_id"],
                     origin_facility=proj["origin_facility"],
@@ -159,7 +174,7 @@ class TrackingRepository:
                     current_status=proj["current_status"],
                     current_facility=proj["current_facility"],
                     last_sequence=int(proj["last_sequence"]),
-                    last_event_at=_to_utc(proj["last_event_at"]),
+                    last_event_at=last_event_at,
                     last_projected_at=_to_utc(proj["last_projected_at"]),
                     events=events,
                 )

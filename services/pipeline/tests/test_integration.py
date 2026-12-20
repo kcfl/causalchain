@@ -744,3 +744,141 @@ def test_pipeline_least_privilege_database_roles() -> None:
         "NOW(), NOW(), NOW());",
     ):
         assert _psql(denied, user=API_DB_USER).returncode != 0, denied
+
+
+def test_tracking_snapshot_consistency_under_concurrent_projection_commit() -> None:
+    """Force a real worker commit between summary and events reads and verify consistency."""
+    _require_compose()
+    tid = _tid("CC-SNAP")
+    base = datetime(2026, 12, 20, 15, 0, tzinfo=UTC)
+
+    with httpx.Client() as client:
+        c = _create_shipment(client, tid)
+        assert c.status_code == 201
+        sid = c.json()["shipment"]["id"]
+    _wait_tracking(tid, expected_status_code=200, min_sequence=1)
+
+    _compose("stop", "outbox-publisher", "tracking-worker")
+    try:
+        with httpx.Client() as client:
+            e2 = _append_event(client, tid, f"{tid}-2", "PICKED_UP", "BLR", base)
+            assert e2.status_code == 201
+            evt2 = e2.json()["event"]
+
+        worker_pw = os.getenv("WORKER_DB_PASSWORD", "worker_local_dev")
+        script = (
+            "import asyncio, asyncpg, os\n"
+            "from datetime import UTC, datetime\n"
+            "from app.config import Settings\n"
+            "from app.health import DependencyManager\n"
+            "from app.tracking import TrackingRepository\n"
+            "async def main():\n"
+            "    cfg = Settings()\n"
+            "    deps = DependencyManager(cfg)\n"
+            "    pool = await deps.get_pg_pool()\n"
+            "    assert pool is not None\n"
+            "    summary_read = asyncio.Event()\n"
+            "    worker_committed = asyncio.Event()\n"
+            "    real_acquire = pool.acquire\n"
+            "    class _ProxyConn:\n"
+            "        def __init__(self, inner): self._inner = inner\n"
+            "        def transaction(self, **kw): return self._inner.transaction(**kw)\n"
+            "        async def fetchrow(self, *a, **kw):\n"
+            "            row = await self._inner.fetchrow(*a, **kw)\n"
+            "            summary_read.set()\n"
+            "            await asyncio.wait_for(worker_committed.wait(), timeout=10.0)\n"
+            "            return row\n"
+            "        async def fetch(self, *a, **kw):\n"
+            "            return await self._inner.fetch(*a, **kw)\n"
+            "        async def fetchval(self, *a, **kw):\n"
+            "            return await self._inner.fetchval(*a, **kw)\n"
+            "    class _ProxyAcquire:\n"
+            "        def __init__(self, ctx): self._ctx = ctx\n"
+            "        async def __aenter__(self):\n"
+            "            return _ProxyConn(await self._ctx.__aenter__())\n"
+            "        async def __aexit__(self, *a):\n"
+            "            return await self._ctx.__aexit__(*a)\n"
+            "    class _ProxyPool:\n"
+            "        def acquire(self, timeout):\n"
+            "            return _ProxyAcquire(real_acquire(timeout=timeout))\n"
+            "    class _ProxyDeps:\n"
+            "        async def get_pg_pool(self): return _ProxyPool()\n"
+            "    async def concurrent_worker_commit():\n"
+            "        await asyncio.wait_for(summary_read.wait(), timeout=10.0)\n"
+            "        wconn = await asyncpg.connect(\n"
+            "            host=cfg.postgres_host, port=cfg.postgres_port,\n"
+            "            database=cfg.postgres_db,\n"
+            f"            user={WORKER_DB_USER!r}, password=os.environ['TEST_WORKER_PW'],\n"
+            "            timeout=5.0,\n"
+            "        )\n"
+            "        try:\n"
+            "            async with wconn.transaction():\n"
+            "                occ = datetime.fromisoformat(os.environ['EVT_OCC']).astimezone(UTC)\n"
+            "                ing = datetime.fromisoformat(os.environ['EVT_ING']).astimezone(UTC)\n"
+            "                proj_at = await wconn.fetchval(\n"
+            "                    'INSERT INTO tracking_events (event_id, shipment_id, sequence, '\n"
+            "                    'event_type, facility_id, correlation_id, schema_version, '\n"
+            "                    'occurred_at, ingested_at, projected_at) '\n"
+            "                    'VALUES ($1, $2, 2, $3, $4, $5, 1, $6, $7, NOW()) '\n"
+            "                    'RETURNING projected_at',\n"
+            f"                    os.environ['EVT_ID'], {sid!r}, 'PICKED_UP', 'BLR',\n"
+            "                    os.environ['EVT_CORR'], occ, ing,\n"
+            "                )\n"
+            "                await wconn.execute(\n"
+            "                    'UPDATE tracking_projections SET current_status=$1, '\n"
+            "                    'current_facility=$2, last_sequence=2, last_event_at=$3, '\n"
+            "                    'last_ingested_at=$4, last_projected_at=$5 '\n"
+            "                    'WHERE shipment_id=$6',\n"
+            f"                    'PICKED_UP', 'BLR', occ, ing, proj_at, {sid!r},\n"
+            "                )\n"
+            "        finally:\n"
+            "            await wconn.close()\n"
+            "        worker_committed.set()\n"
+            "    repo = TrackingRepository(_ProxyDeps(), timeout_seconds=5.0)\n"
+            f"    res, _ = await asyncio.gather(\n"
+            f"        repo.get_tracking({tid!r}), concurrent_worker_commit()\n"
+            "    )\n"
+            "    assert res is not None\n"
+            "    assert res.last_sequence == 1, res\n"
+            "    assert len(res.events) == 1, res\n"
+            "    assert res.last_sequence == res.events[-1].sequence\n"
+            "    assert res.current_status == res.events[-1].event_type\n"
+            "    assert res.current_facility == res.events[-1].facility_id\n"
+            "    assert res.last_event_at == res.events[-1].occurred_at\n"
+            "    after = await TrackingRepository(deps, timeout_seconds=5.0).get_tracking(\n"
+            f"        {tid!r}\n"
+            "    )\n"
+            "    assert after.last_sequence == 2 and len(after.events) == 2\n"
+            "    assert after.last_sequence == after.events[-1].sequence\n"
+            "    assert after.current_status == after.events[-1].event_type == 'PICKED_UP'\n"
+            "    assert after.current_facility == after.events[-1].facility_id == 'BLR'\n"
+            "    assert after.last_event_at == after.events[-1].occurred_at\n"
+            "    await deps.shutdown()\n"
+            "    print('SNAPSHOT_CONSISTENCY_OK')\n"
+            "asyncio.run(main())\n"
+        )
+        res = _exec_py(
+            "api",
+            script,
+            env={
+                "TEST_WORKER_PW": worker_pw,
+                "EVT_ID": str(evt2["id"]),
+                "EVT_CORR": str(evt2["correlation_id"]),
+                "EVT_OCC": str(evt2["occurred_at"]),
+                "EVT_ING": str(evt2["ingested_at"]),
+            },
+        )
+        assert res.returncode == 0, f"{res.stdout}\n{res.stderr}"
+        assert "SNAPSHOT_CONSISTENCY_OK" in res.stdout
+
+        http_after = httpx.get(f"{API_URL}/api/v1/tracking/{tid}", timeout=5.0)
+        assert http_after.status_code == 200
+        body = http_after.json()
+        assert body["last_sequence"] == body["events"][-1]["sequence"] == 2
+        assert body["current_status"] == body["events"][-1]["event_type"] == "PICKED_UP"
+        assert body["current_facility"] == body["events"][-1]["facility_id"] == "BLR"
+        assert body["last_event_at"] == body["events"][-1]["occurred_at"]
+    finally:
+        _compose("start", "outbox-publisher", "tracking-worker")
+    _wait_service_ready("outbox-publisher", 9101)
+    _wait_service_ready("tracking-worker", 9102)

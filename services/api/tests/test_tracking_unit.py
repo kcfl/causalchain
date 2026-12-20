@@ -13,6 +13,7 @@ from app.main import create_app
 from app.tracking import (
     TrackingEventResponse,
     TrackingProcessingResponse,
+    TrackingRepository,
     TrackingResponse,
     TrackingUnavailableError,
 )
@@ -142,3 +143,138 @@ async def test_tracking_openapi_documents_all_status_codes() -> None:
     schema = app.openapi()
     op = schema["paths"]["/api/v1/tracking/{tracking_id}"]["get"]
     assert {"200", "202", "404", "422", "503"}.issubset(set(op["responses"].keys()))
+
+
+async def test_tracking_repository_uses_repeatable_read_readonly_snapshot() -> None:
+    t1 = datetime(2026, 12, 20, 10, 0, 0, tzinfo=UTC)
+    t2 = datetime(2026, 12, 20, 10, 0, 1, tzinfo=UTC)
+    sid = uuid4()
+    eid = uuid4()
+    captured: dict[str, object] = {}
+
+    class _Tx:
+        def __init__(self, isolation: str | None = None, readonly: bool = False) -> None:
+            captured["isolation"] = isolation
+            captured["readonly"] = readonly
+
+        async def __aenter__(self) -> _Tx:
+            return self
+
+        async def __aexit__(self, *_args: object) -> bool:
+            return False
+
+    class _Conn:
+        def transaction(self, isolation: str | None = None, readonly: bool = False) -> _Tx:
+            return _Tx(isolation=isolation, readonly=readonly)
+
+        async def fetchrow(self, *_args: object, **_kwargs: object) -> dict[str, object]:
+            return {
+                "shipment_id": sid,
+                "tracking_id": "CC-SNAP-001",
+                "origin_facility": "DEL",
+                "destination_facility": "MAA",
+                "current_status": "SHIPMENT_CREATED",
+                "current_facility": "DEL",
+                "last_sequence": 1,
+                "last_event_at": t1,
+                "last_projected_at": t2,
+            }
+
+        async def fetch(self, *_args: object, **_kwargs: object) -> list[dict[str, object]]:
+            return [
+                {
+                    "event_id": eid,
+                    "sequence": 1,
+                    "event_type": "SHIPMENT_CREATED",
+                    "facility_id": "DEL",
+                    "occurred_at": t1,
+                    "projected_at": t2,
+                }
+            ]
+
+    class _Acquire:
+        async def __aenter__(self) -> _Conn:
+            return _Conn()
+
+        async def __aexit__(self, *_args: object) -> bool:
+            return False
+
+    class _Pool:
+        def acquire(self, timeout: float) -> _Acquire:
+            _ = timeout
+            return _Acquire()
+
+    class _Deps:
+        async def get_pg_pool(self) -> _Pool:
+            return _Pool()
+
+    repo = TrackingRepository(_Deps(), timeout_seconds=2.0)  # type: ignore[arg-type]
+    result = await repo.get_tracking("CC-SNAP-001")
+    assert isinstance(result, TrackingResponse)
+    assert captured == {"isolation": "repeatable_read", "readonly": True}
+    assert result.last_sequence == result.events[-1].sequence
+    assert result.current_status == result.events[-1].event_type
+    assert result.current_facility == result.events[-1].facility_id
+    assert result.last_event_at == result.events[-1].occurred_at
+
+
+async def test_tracking_repository_rejects_inconsistent_summary_and_events() -> None:
+    t1 = datetime(2026, 12, 20, 10, 0, 0, tzinfo=UTC)
+    t2 = datetime(2026, 12, 20, 10, 0, 1, tzinfo=UTC)
+    sid = uuid4()
+
+    class _Tx:
+        async def __aenter__(self) -> _Tx:
+            return self
+
+        async def __aexit__(self, *_args: object) -> bool:
+            return False
+
+    class _Conn:
+        def transaction(self, **_kwargs: object) -> _Tx:
+            return _Tx()
+
+        async def fetchrow(self, *_args: object, **_kwargs: object) -> dict[str, object]:
+            return {
+                "shipment_id": sid,
+                "tracking_id": "CC-SKEW-001",
+                "origin_facility": "DEL",
+                "destination_facility": "MAA",
+                "current_status": "SHIPMENT_CREATED",
+                "current_facility": "DEL",
+                "last_sequence": 1,
+                "last_event_at": t1,
+                "last_projected_at": t2,
+            }
+
+        async def fetch(self, *_args: object, **_kwargs: object) -> list[dict[str, object]]:
+            return [
+                {
+                    "event_id": uuid4(),
+                    "sequence": 2,
+                    "event_type": "PICKED_UP",
+                    "facility_id": "BLR",
+                    "occurred_at": t2,
+                    "projected_at": t2,
+                }
+            ]
+
+    class _Acquire:
+        async def __aenter__(self) -> _Conn:
+            return _Conn()
+
+        async def __aexit__(self, *_args: object) -> bool:
+            return False
+
+    class _Pool:
+        def acquire(self, timeout: float) -> _Acquire:
+            _ = timeout
+            return _Acquire()
+
+    class _Deps:
+        async def get_pg_pool(self) -> _Pool:
+            return _Pool()
+
+    repo = TrackingRepository(_Deps(), timeout_seconds=2.0)  # type: ignore[arg-type]
+    with pytest.raises(TrackingUnavailableError, match="unavailable"):
+        await repo.get_tracking("CC-SKEW-001")
