@@ -30,7 +30,7 @@ services:
       - --maxmemory
       - 128mb
       - --maxmemory-policy
-      - allkeys-lru
+      - noeviction
     networks:
       - internal
     restart: unless-stopped
@@ -52,10 +52,14 @@ services:
       CAUSALCHAIN_ENVIRONMENT: ${CAUSALCHAIN_ENVIRONMENT:-development}
       CAUSALCHAIN_LOG_LEVEL: ${CAUSALCHAIN_LOG_LEVEL:-INFO}
       CAUSALCHAIN_DEPENDENCY_TIMEOUT_SECONDS: ${CAUSALCHAIN_DEPENDENCY_TIMEOUT_SECONDS:-2.0}
-      CAUSALCHAIN_POSTGRES_DSN: postgresql://${POSTGRES_USER:-causalchain}:${POSTGRES_PASSWORD:-causalchain_local_dev}@postgres:5432/${POSTGRES_DB:-causalchain}
+      CAUSALCHAIN_POSTGRES_HOST: postgres
+      CAUSALCHAIN_POSTGRES_PORT: "5432"
+      CAUSALCHAIN_POSTGRES_DB: ${POSTGRES_DB:-causalchain}
+      CAUSALCHAIN_POSTGRES_USER: ${POSTGRES_USER:-causalchain}
+      CAUSALCHAIN_POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-causalchain_local_dev}
       CAUSALCHAIN_REDIS_URL: ${CAUSALCHAIN_REDIS_URL:-redis://redis:6379/0}
     ports:
-      - "127.0.0.1:8000:8000"
+      - "127.0.0.1:${API_PORT:-8000}:8000"
     depends_on:
       postgres:
         condition: service_healthy

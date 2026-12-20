@@ -13,6 +13,7 @@ from typing import Protocol
 
 from fastapi import Depends, FastAPI, Request, status
 from fastapi.responses import JSONResponse
+from pydantic import ValidationError
 
 from app.config import Settings
 from app.health import (
@@ -65,11 +66,37 @@ def _is_ready(deps: DependenciesStatus) -> bool:
     return deps.postgres.status == "healthy" and deps.redis.status == "healthy"
 
 
+class ConfigurationError(RuntimeError):
+    """Raised when environment-backed settings fail validation."""
+
+
+def _load_settings() -> Settings:
+    """Load Settings without exposing raw input values on ValidationError."""
+    try:
+        return Settings()
+    except ValidationError as exc:
+        issues = [
+            {
+                "loc": ".".join(str(part) for part in err["loc"]) or "settings",
+                "type": err["type"],
+            }
+            for err in exc.errors(include_input=False)
+        ]
+        # Configure a minimal UTC JSON logger before failing fast without secret values.
+        _configure_logging("ERROR")
+        logging.getLogger("causalchain.api").error(
+            "config_validation_failed",
+            extra={"issues": issues},
+        )
+        summary = ", ".join(f"{item['loc']} ({item['type']})" for item in issues)
+        raise ConfigurationError(f"Invalid configuration: {summary}") from None
+
+
 def create_app(
     settings: Settings | None = None,
     dependencies: DependencyManager | None = None,
 ) -> FastAPI:
-    cfg = settings or Settings()
+    cfg = settings or _load_settings()
     _configure_logging(cfg.log_level)
     logger = logging.getLogger("causalchain.api")
     dep_manager = dependencies or DependencyManager(cfg)
@@ -141,4 +168,12 @@ def create_app(
     return application
 
 
-app = create_app()
+def _build_default_app() -> FastAPI:
+    try:
+        return create_app()
+    except ConfigurationError:
+        # Exit cleanly without a traceback for expected startup config errors.
+        raise SystemExit(1) from None
+
+
+app = _build_default_app()

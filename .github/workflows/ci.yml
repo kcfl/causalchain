@@ -48,6 +48,19 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Install uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+          cache-dependency-glob: services/api/uv.lock
+
+      - name: Install Python 3.12
+        run: uv python install 3.12
+
+      - name: Install test dependencies from lockfile
+        working-directory: services/api
+        run: uv sync --frozen
+
       - name: Validate Compose configuration
         run: docker compose config --quiet
 
@@ -57,14 +70,95 @@ jobs:
       - name: Check container status
         run: docker compose ps
 
-      - name: Smoke-test live and ready endpoints
+      - name: Smoke-test live, ready, and status endpoints
         run: |
-          curl -fsS http://127.0.0.1:8000/health/live
+          curl -fsS --connect-timeout 3 --max-time 5 http://127.0.0.1:8000/health/live
           echo ""
-          curl -fsS http://127.0.0.1:8000/health/ready
+          curl -fsS --connect-timeout 3 --max-time 5 http://127.0.0.1:8000/health/ready
           echo ""
-          curl -fsS http://127.0.0.1:8000/api/v1/system/status
+          curl -fsS --connect-timeout 3 --max-time 5 http://127.0.0.1:8000/api/v1/system/status
           echo ""
+
+      - name: Run integration test suite against live containers
+        working-directory: services/api
+        run: uv run pytest -v -m integration
+
+      - name: Verify single and simultaneous dependency outages without API restart
+        shell: bash
+        run: |
+          set -euo pipefail
+          API_CID_BEFORE="$(docker compose ps -q api)"
+          STARTED_BEFORE="$(docker inspect -f '{{.State.StartedAt}}' "$API_CID_BEFORE")"
+
+          curl_check() {
+            curl -sS --connect-timeout 3 --max-time 5 "$@"
+          }
+
+          poll_ready() {
+            local expected="$1"
+            local code=""
+            for i in $(seq 1 30); do
+              code="$(curl_check -o /tmp/ready.json -w '%{http_code}' http://127.0.0.1:8000/health/ready || true)"
+              if [ "$code" = "$expected" ]; then
+                return 0
+              fi
+              sleep 1
+            done
+            echo "Timed out waiting for /health/ready == $expected (last=$code)"
+            return 1
+          }
+
+          assert_status() {
+            local expected_ready="$1"
+            local expected_pg="$2"
+            local expected_redis="$3"
+            python3 - "$expected_ready" "$expected_pg" "$expected_redis" <<'PY'
+          import json, sys, urllib.request
+          expected_ready = sys.argv[1] == "true"
+          expected_pg = sys.argv[2]
+          expected_redis = sys.argv[3]
+          data = json.loads(urllib.request.urlopen("http://127.0.0.1:8000/api/v1/system/status", timeout=5).read())
+          assert data["ready"] is expected_ready, data
+          assert data["dependencies"]["postgres"]["status"] == expected_pg, data
+          assert data["dependencies"]["redis"]["status"] == expected_redis, data
+          PY
+          }
+
+          assert_live_200() {
+            test "$(curl_check -o /dev/null -w '%{http_code}' http://127.0.0.1:8000/health/live)" = "200"
+          }
+
+          # Redis only outage and recovery
+          docker compose stop redis
+          assert_live_200
+          poll_ready 503
+          assert_status false healthy unhealthy
+          docker compose start redis
+          poll_ready 200
+          assert_status true healthy healthy
+
+          # PostgreSQL only outage and recovery
+          docker compose stop postgres
+          assert_live_200
+          poll_ready 503
+          assert_status false unhealthy healthy
+          docker compose start postgres
+          poll_ready 200
+          assert_status true healthy healthy
+
+          # Simultaneous Redis and PostgreSQL outage and recovery
+          docker compose stop redis postgres
+          assert_live_200
+          poll_ready 503
+          assert_status false unhealthy unhealthy
+          docker compose start redis postgres
+          poll_ready 200
+          assert_status true healthy healthy
+
+          API_CID_AFTER="$(docker compose ps -q api)"
+          STARTED_AFTER="$(docker inspect -f '{{.State.StartedAt}}' "$API_CID_AFTER")"
+          test "$API_CID_BEFORE" = "$API_CID_AFTER"
+          test "$STARTED_BEFORE" = "$STARTED_AFTER"
 
       - name: Dump logs on failure
         if: failure()

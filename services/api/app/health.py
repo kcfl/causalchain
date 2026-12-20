@@ -75,7 +75,7 @@ class DependencyManager:
         """Warm clients opportunistically without blocking process startup."""
         await asyncio.gather(
             self._warm_pg_pool(),
-            self._ensure_redis_client(),
+            self._ensure_redis_client(log_failure=True),
         )
 
     async def _warm_pg_pool(self) -> None:
@@ -112,7 +112,7 @@ class DependencyManager:
                 )
 
     async def _ensure_pg_pool(self, *, log_failure: bool = False) -> asyncpg.Pool | None:
-        if not self._settings.postgres_dsn:
+        if not self._settings.has_postgres_config:
             return None
         if self._pg_pool is not None:
             return self._pg_pool
@@ -120,15 +120,27 @@ class DependencyManager:
             if self._pg_pool is not None:
                 return self._pg_pool
             timeout = self._settings.dependency_timeout_seconds
+            raw_dsn = self._settings.postgres_dsn.get_secret_value()
+            pool_kwargs: dict[str, object] = {
+                "min_size": self._settings.db_pool_min_size,
+                "max_size": self._settings.db_pool_max_size,
+                "timeout": timeout,
+                "command_timeout": timeout,
+            }
+            if raw_dsn:
+                pool_kwargs["dsn"] = raw_dsn
+            else:
+                # Discrete args preserve reserved URL chars (@, :, /, #, %) without encoding bugs.
+                pool_kwargs.update(
+                    host=self._settings.postgres_host,
+                    port=self._settings.postgres_port,
+                    database=self._settings.postgres_db,
+                    user=self._settings.postgres_user,
+                    password=self._settings.postgres_password.get_secret_value(),
+                )
             try:
                 self._pg_pool = await asyncio.wait_for(
-                    asyncpg.create_pool(
-                        dsn=self._settings.postgres_dsn,
-                        min_size=self._settings.db_pool_min_size,
-                        max_size=self._settings.db_pool_max_size,
-                        timeout=timeout,
-                        command_timeout=timeout,
-                    ),
+                    asyncpg.create_pool(**pool_kwargs),
                     timeout=timeout,
                 )
             except TimeoutError:
@@ -142,8 +154,9 @@ class DependencyManager:
                 return None
             return self._pg_pool
 
-    async def _ensure_redis_client(self) -> Redis | None:
-        if not self._settings.redis_url:
+    async def _ensure_redis_client(self, *, log_failure: bool = False) -> Redis | None:
+        raw_url = self._settings.redis_url.get_secret_value()
+        if not raw_url:
             return None
         if self._redis is not None:
             return self._redis
@@ -151,16 +164,24 @@ class DependencyManager:
             if self._redis is not None:
                 return self._redis
             timeout = self._settings.dependency_timeout_seconds
-            self._redis = Redis.from_url(
-                self._settings.redis_url,
-                socket_connect_timeout=timeout,
-                socket_timeout=timeout,
-                health_check_interval=0,
-            )
+            try:
+                self._redis = Redis.from_url(
+                    raw_url,
+                    socket_connect_timeout=timeout,
+                    socket_timeout=timeout,
+                    health_check_interval=0,
+                )
+            except Exception as exc:
+                if log_failure:
+                    logger.warning(
+                        "redis_client_init_failed",
+                        extra={"error_type": type(exc).__name__},
+                    )
+                return None
             return self._redis
 
     async def check_postgres(self) -> DependencyCheck:
-        if not self._settings.postgres_dsn:
+        if not self._settings.has_postgres_config:
             return DependencyCheck(status="unhealthy", error="not_configured")
 
         timeout = self._settings.dependency_timeout_seconds
@@ -195,7 +216,7 @@ class DependencyManager:
             return DependencyCheck(status="unhealthy", error="unavailable")
 
     async def check_redis(self) -> DependencyCheck:
-        if not self._settings.redis_url:
+        if not self._settings.has_redis_config:
             return DependencyCheck(status="unhealthy", error="not_configured")
 
         timeout = self._settings.dependency_timeout_seconds
@@ -203,7 +224,11 @@ class DependencyManager:
         try:
             client = await self._ensure_redis_client()
             if client is None:
-                return DependencyCheck(status="unhealthy", error="not_configured")
+                logger.warning(
+                    "dependency_check_failed",
+                    extra={"dependency": "redis", "error_type": "ClientUnavailable"},
+                )
+                return DependencyCheck(status="unhealthy", error="unavailable")
 
             pong = await asyncio.wait_for(client.ping(), timeout=timeout)
             if not pong:
