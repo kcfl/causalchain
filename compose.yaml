@@ -55,8 +55,8 @@ services:
       CAUSALCHAIN_POSTGRES_HOST: postgres
       CAUSALCHAIN_POSTGRES_PORT: "5432"
       CAUSALCHAIN_POSTGRES_DB: ${POSTGRES_DB:-causalchain}
-      CAUSALCHAIN_POSTGRES_USER: ${POSTGRES_USER:-causalchain}
-      CAUSALCHAIN_POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-causalchain_local_dev}
+      CAUSALCHAIN_POSTGRES_USER: ${API_DB_USER:-api_readonly}
+      CAUSALCHAIN_POSTGRES_PASSWORD: ${API_DB_PASSWORD:-api_readonly_local_dev}
       CAUSALCHAIN_REDIS_URL: ${CAUSALCHAIN_REDIS_URL:-redis://redis:6379/0}
     ports:
       - "127.0.0.1:${API_PORT:-8000}:8000"
@@ -65,6 +65,8 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+      scanner-migrate:
+        condition: service_completed_successfully
     networks:
       - internal
     restart: unless-stopped
@@ -82,6 +84,78 @@ services:
           "/app/.venv/bin/python",
           "-c",
           "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/live', timeout=3).read()",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  scanner-migrate:
+    build:
+      context: ./services/scanner
+      dockerfile: Dockerfile
+    command: ["/app/.venv/bin/python", "-m", "app.migrate"]
+    environment:
+      MIGRATION_POSTGRES_HOST: postgres
+      MIGRATION_POSTGRES_PORT: "5432"
+      MIGRATION_POSTGRES_DB: ${POSTGRES_DB:-causalchain}
+      MIGRATION_POSTGRES_USER: ${POSTGRES_USER:-causalchain}
+      MIGRATION_POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-causalchain_local_dev}
+      SCANNER_DB_USER: ${SCANNER_DB_USER:-scanner_app}
+      SCANNER_DB_PASSWORD: ${SCANNER_DB_PASSWORD:-scanner_local_dev}
+      API_DB_USER: ${API_DB_USER:-api_readonly}
+      API_DB_PASSWORD: ${API_DB_PASSWORD:-api_readonly_local_dev}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - internal
+    restart: "no"
+    mem_limit: 256m
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+
+  scanner:
+    build:
+      context: ./services/scanner
+      dockerfile: Dockerfile
+    environment:
+      SCANNER_APP_NAME: ${SCANNER_APP_NAME:-causalchain-scanner}
+      SCANNER_ENVIRONMENT: ${SCANNER_ENVIRONMENT:-development}
+      SCANNER_LOG_LEVEL: ${SCANNER_LOG_LEVEL:-INFO}
+      SCANNER_DB_TIMEOUT_SECONDS: ${SCANNER_DB_TIMEOUT_SECONDS:-2.0}
+      SCANNER_POSTGRES_HOST: postgres
+      SCANNER_POSTGRES_PORT: "5432"
+      SCANNER_POSTGRES_DB: ${POSTGRES_DB:-causalchain}
+      SCANNER_POSTGRES_USER: ${SCANNER_DB_USER:-scanner_app}
+      SCANNER_POSTGRES_PASSWORD: ${SCANNER_DB_PASSWORD:-scanner_local_dev}
+    ports:
+      - "127.0.0.1:${SCANNER_PORT:-8001}:8001"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      scanner-migrate:
+        condition: service_completed_successfully
+    networks:
+      - internal
+    restart: unless-stopped
+    stop_grace_period: 15s
+    mem_limit: 512m
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "/app/.venv/bin/python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/health/live', timeout=3).read()",
         ]
       interval: 10s
       timeout: 5s

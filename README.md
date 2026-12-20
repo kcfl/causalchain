@@ -2,18 +2,16 @@
 
 CausalChain is an autonomous, **read-only** incident investigation framework built for the IITM FedEx SMART Center Hackathon. Its goal is to investigate failures in a live logistics data platform using real telemetry, test competing hypotheses, and produce evidence-backed human approval packages without ever modifying investigated systems.
 
-## Current Status (Phase 2A)
+## Current Status (Phase 3B.1)
 
 ### Implemented
-- FastAPI backend foundation (`services/api`) running on Python 3.12 with `uv` + committed `uv.lock`.
-- Strict Pydantic v2 response models and interactive OpenAPI docs at `/docs`.
-- Liveness (`/health/live`), bounded concurrent readiness (`/health/ready` via `asyncpg` `SELECT 1` and `redis.asyncio` `PING`), and system status (`/api/v1/system/status`).
-- Structured UTC JSON logging with sanitized error responses (no leaked DSNs, credentials, or stack traces).
-- Non-root, read-only Docker container orchestrated with `postgres:17-alpine` (named volume) and `redis:7.4-alpine` on an isolated Compose network.
-- Unit tests (mocked), live integration tests, and GitHub Actions CI workflow.
+- Investigation API foundation (`services/api`, `127.0.0.1:8000`) with strict health/readiness/status endpoints and clean startup config redaction.
+- Shipment scanner ingestion service (`services/scanner`, `127.0.0.1:8001`) backed by PostgreSQL 17 with versioned idempotent SQL migrations (`scanner-migrate`), least-privilege `scanner_app` DB role, append-only `shipment_events`, transactional `shipment_outbox`, deterministic idempotency, transition policy, and per-shipment `pg_advisory_xact_lock` serialization.
+- Non-root, read-only Docker containers orchestrated with `postgres:17-alpine` (named volume) and `redis:7.4-alpine` (`noeviction`) on an isolated Compose network.
+- See [`docs/shipment-ingestion.md`](./docs/shipment-ingestion.md) for schema, state transitions, idempotency, and API examples.
 
 ### Planned (Not Implemented)
-- Live shipment platform and telemetry pipeline
+- Redis Streams outbox relay, workers, and continuous traffic generator
 - Independent Prometheus observability stack
 - Read-only investigation gateway (potential Rust + Axum)
 - Provider-independent AI investigation engine & hypothesis challenger

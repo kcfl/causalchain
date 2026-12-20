@@ -4,12 +4,13 @@ CausalChain is an autonomous, **read-only** incident investigation framework for
 
 ## Component Status
 
-| Component | Purpose | Status (Phase 2A) |
+| Component | Purpose | Status (Phase 3B.1) |
 |---|---|---|
-| **API Foundation (`services/api`)** | FastAPI service with health checks, readiness probing, structured UTC logs, and OpenAPI docs | **Implemented** |
-| **PostgreSQL 17 (`postgres`)** | Persistent relational store (future incident/evidence records) | **Running (empty foundation)** |
-| **Redis 7.4 (`redis`)** | Low-latency store/broker (future Redis Streams event ingestion) | **Running (empty foundation)** |
-| **Live Shipment Platform** | Realistic logistics data pipeline producing shipments and operational state | *Planned (not implemented)* |
+| **Investigation API (`services/api`)** | Read-only-boundary FastAPI service with health checks, readiness probing, structured UTC logs, and OpenAPI docs | **Implemented** |
+| **Shipment Scanner (`services/scanner`)** | Authoritative simulated shipment ingestion API with transactional outbox, idempotency, state transitions, and least-privilege DB role | **Implemented** |
+| **PostgreSQL 17 (`postgres`)** | Authoritative event store (`shipments`, append-only `shipment_events`, `shipment_outbox`) | **Implemented (migrated via `scanner-migrate`)** |
+| **Redis 7.4 (`redis`)** | Low-latency store/broker (`noeviction`, future Redis Streams event transport) | **Running (relay planned)** |
+| **Outbox Relay & Workers** | Polls `shipment_outbox` and publishes events to Redis Streams | *Planned (not implemented)* |
 | **Independent Observability** | Prometheus metrics, structured logs, and traces outside the investigator | *Planned (not implemented)* |
 | **Read-Only Investigation Gateway** | Potential Rust + Axum boundary enforcing strict read-only queries | *Planned (not implemented)* |
 | **AI Investigation Engine** | Provider-independent agent gathering evidence, testing hypotheses, preparing human approval packages | *Planned (not implemented)* |

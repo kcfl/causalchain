@@ -39,9 +39,39 @@ jobs:
       - name: Unit tests (mocked dependencies)
         run: uv run pytest -m "not integration"
 
+  scanner-checks:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: services/scanner
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+          cache-dependency-glob: services/scanner/uv.lock
+
+      - name: Install Python 3.12
+        run: uv python install 3.12
+
+      - name: Install dependencies from lockfile
+        run: uv sync --frozen
+
+      - name: Ruff lint
+        run: uv run ruff check .
+
+      - name: Ruff format check
+        run: uv run ruff format --check .
+
+      - name: Unit tests (mocked/pure)
+        run: uv run pytest -m "not integration"
+
   compose-smoke-test:
     runs-on: ubuntu-latest
-    needs: python-checks
+    needs: [python-checks, scanner-checks]
     env:
       COMPOSE_PROJECT_NAME: causalchain-ci
     steps:
@@ -52,13 +82,17 @@ jobs:
         uses: astral-sh/setup-uv@v6
         with:
           enable-cache: true
-          cache-dependency-glob: services/api/uv.lock
+          cache-dependency-glob: services/*/uv.lock
 
       - name: Install Python 3.12
         run: uv python install 3.12
 
-      - name: Install test dependencies from lockfile
+      - name: Install API test dependencies from lockfile
         working-directory: services/api
+        run: uv sync --frozen
+
+      - name: Install scanner test dependencies from lockfile
+        working-directory: services/scanner
         run: uv sync --frozen
 
       - name: Validate Compose configuration
@@ -70,7 +104,7 @@ jobs:
       - name: Check container status
         run: docker compose ps
 
-      - name: Smoke-test live, ready, and status endpoints
+      - name: Smoke-test investigation API and scanner endpoints
         run: |
           curl -fsS --connect-timeout 3 --max-time 5 http://127.0.0.1:8000/health/live
           echo ""
@@ -78,9 +112,21 @@ jobs:
           echo ""
           curl -fsS --connect-timeout 3 --max-time 5 http://127.0.0.1:8000/api/v1/system/status
           echo ""
+          curl -fsS --connect-timeout 3 --max-time 5 http://127.0.0.1:8001/health/live
+          echo ""
+          curl -fsS --connect-timeout 3 --max-time 5 http://127.0.0.1:8001/health/ready
+          echo ""
 
-      - name: Run integration test suite against live containers
+      - name: Run investigation API integration tests
         working-directory: services/api
+        run: uv run pytest -v -m integration
+
+      - name: Run scanner integration tests
+        working-directory: services/scanner
+        env:
+          API_TEST_BASE_URL: http://127.0.0.1:8000
+          SCANNER_TEST_BASE_URL: http://127.0.0.1:8001
+          SCANNER_TEST_COMPOSE_PROJECT: causalchain-ci
         run: uv run pytest -v -m integration
 
       - name: Verify single and simultaneous dependency outages without API restart
@@ -128,7 +174,6 @@ jobs:
             test "$(curl_check -o /dev/null -w '%{http_code}' http://127.0.0.1:8000/health/live)" = "200"
           }
 
-          # Redis only outage and recovery
           docker compose stop redis
           assert_live_200
           poll_ready 503
@@ -137,7 +182,6 @@ jobs:
           poll_ready 200
           assert_status true healthy healthy
 
-          # PostgreSQL only outage and recovery
           docker compose stop postgres
           assert_live_200
           poll_ready 503
@@ -146,7 +190,6 @@ jobs:
           poll_ready 200
           assert_status true healthy healthy
 
-          # Simultaneous Redis and PostgreSQL outage and recovery
           docker compose stop redis postgres
           assert_live_200
           poll_ready 503
