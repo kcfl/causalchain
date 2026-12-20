@@ -1,0 +1,435 @@
+"""Live integration tests for the CausalChain shipment-scanner service.
+
+Requires an isolated Docker Compose stack with PostgreSQL, scanner-migrate,
+and scanner running. Tests all Phase 3B.1 ingestion, concurrency, outbox,
+permission, migration, and failure-recovery guarantees against real Postgres.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import subprocess
+import time
+from datetime import UTC, datetime, timedelta
+from uuid import uuid4
+
+import httpx
+import pytest
+
+SCANNER_URL = os.getenv("SCANNER_TEST_BASE_URL", "http://127.0.0.1:8001")
+API_URL = os.getenv("API_TEST_BASE_URL", "http://127.0.0.1:8000")
+PG_HOST = os.getenv("SCANNER_TEST_PG_HOST", "127.0.0.1")
+PG_PORT = int(os.getenv("SCANNER_TEST_PG_PORT", "5432"))
+COMPOSE_PROJECT = os.getenv("SCANNER_TEST_COMPOSE_PROJECT", "")
+PG_USER = os.getenv("POSTGRES_USER", "causalchain")
+PG_PASSWORD = os.getenv("POSTGRES_PASSWORD", "causalchain_local_dev")
+PG_DB = os.getenv("POSTGRES_DB", "causalchain")
+SCANNER_DB_USER = os.getenv("SCANNER_DB_USER", "scanner_app")
+SCANNER_DB_PASSWORD = os.getenv("SCANNER_DB_PASSWORD", "scanner_local_dev")
+
+pytestmark = pytest.mark.integration
+
+
+def _tracking_id(prefix: str = "CC-INT") -> str:
+    return f"{prefix}-{uuid4().hex[:10].upper()}"
+
+
+def _compose(*args: str) -> subprocess.CompletedProcess[str]:
+    cmd = ["docker", "compose"]
+    if COMPOSE_PROJECT:
+        cmd.extend(["-p", COMPOSE_PROJECT])
+    cmd.extend(args)
+    return subprocess.run(cmd, capture_output=True, text=True, check=True, timeout=60)
+
+
+def _psql_exec(sql: str, *, user: str = PG_USER) -> subprocess.CompletedProcess[str]:
+    cmd = ["docker", "compose"]
+    if COMPOSE_PROJECT:
+        cmd.extend(["-p", COMPOSE_PROJECT])
+    cmd.extend(["exec", "-T", "postgres", "psql", "-w", "-U", user, "-d", PG_DB, "-tAc", sql])
+    return subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=30)
+
+
+def _create_shipment(client: httpx.Client, tracking_id: str, key: str, **extra: object):
+    payload = {
+        "tracking_id": tracking_id,
+        "origin_facility": "DEL",
+        "destination_facility": "MAA",
+        **extra,
+    }
+    return client.post(
+        f"{SCANNER_URL}/api/v1/shipments",
+        json=payload,
+        headers={"Idempotency-Key": key},
+        timeout=5.0,
+    )
+
+
+def test_scanner_health_and_existing_api_coexist() -> None:
+    assert httpx.get(f"{SCANNER_URL}/health/live", timeout=5.0).status_code == 200
+    assert httpx.get(f"{SCANNER_URL}/health/ready", timeout=5.0).status_code == 200
+    if os.getenv("API_TEST_BASE_URL") or not COMPOSE_PROJECT:
+        assert httpx.get(f"{API_URL}/health/ready", timeout=5.0).status_code == 200
+
+
+def test_create_shipment_creates_exactly_one_shipment_event_outbox() -> None:
+    tid = _tracking_id()
+    with httpx.Client() as client:
+        resp = _create_shipment(client, tid, f"key-create-{tid}")
+    assert resp.status_code == 201
+    data = resp.json()
+    assert data["replayed"] is False
+    assert data["shipment"]["tracking_id"] == tid
+    assert data["shipment"]["current_state"] == "SHIPMENT_CREATED"
+    assert data["initial_event"]["sequence"] == 1
+    assert data["outbox"]["status"] == "PENDING"
+    assert data["outbox"]["event_id"] == data["initial_event"]["id"]
+
+    if COMPOSE_PROJECT:
+        sid = data["shipment"]["id"]
+        assert (
+            _psql_exec(f"SELECT count(*) FROM shipments WHERE id = '{sid}'").stdout.strip() == "1"
+        )
+        assert (
+            _psql_exec(
+                f"SELECT count(*) FROM shipment_events WHERE shipment_id = '{sid}'"
+            ).stdout.strip()
+            == "1"
+        )
+        init_eid = data["initial_event"]["id"]
+        assert (
+            _psql_exec(
+                f"SELECT count(*) FROM shipment_outbox WHERE event_id = '{init_eid}'"
+            ).stdout.strip()
+            == "1"
+        )
+
+
+def test_valid_lifecycle_invalid_transitions_and_unknown_shipment() -> None:
+    tid = _tracking_id()
+    base_time = datetime(2026, 12, 20, 7, 0, tzinfo=UTC)
+    with httpx.Client() as client:
+        assert client.get(f"{SCANNER_URL}/api/v1/shipments/CC-DOES-NOT-EXIST").status_code == 404
+        assert (
+            client.post(
+                f"{SCANNER_URL}/api/v1/shipments/CC-DOES-NOT-EXIST/events",
+                headers={"Idempotency-Key": f"missing-{uuid4().hex[:8]}"},
+                json={
+                    "event_type": "PICKED_UP",
+                    "facility_id": "DEL",
+                    "occurred_at": base_time.isoformat(),
+                },
+            ).status_code
+            == 404
+        )
+        assert _create_shipment(client, tid, f"lc-create-{tid}").status_code == 201
+
+        # Invalid jump SHIPMENT_CREATED -> DELIVERED
+        bad = client.post(
+            f"{SCANNER_URL}/api/v1/shipments/{tid}/events",
+            headers={"Idempotency-Key": f"lc-bad-{tid}"},
+            json={
+                "event_type": "DELIVERED",
+                "facility_id": "MAA",
+                "occurred_at": base_time.isoformat(),
+            },
+        )
+        assert bad.status_code == 409
+
+        # Full valid lifecycle including exception recovery and repeated facility visit
+        steps = [
+            ("PICKED_UP", "DEL"),
+            ("ARRIVED_AT_FACILITY", "DEL-HUB"),
+            ("DEPARTED_FACILITY", "DEL-HUB"),
+            ("IN_TRANSIT", "BOM-HUB"),
+            ("ARRIVED_AT_FACILITY", "BOM-HUB"),
+            ("ARRIVED_AT_FACILITY", "BOM-HUB"),
+            ("DELIVERY_EXCEPTION", "BOM-HUB"),
+            ("IN_TRANSIT", "BOM-HUB"),
+            ("ARRIVED_AT_FACILITY", "MAA-HUB"),
+            ("OUT_FOR_DELIVERY", "MAA-HUB"),
+            ("DELIVERED", "MAA"),
+        ]
+        for idx, (etype, fac) in enumerate(steps, start=1):
+            r = client.post(
+                f"{SCANNER_URL}/api/v1/shipments/{tid}/events",
+                headers={"Idempotency-Key": f"lc-{tid}-{idx}"},
+                json={
+                    "event_type": etype,
+                    "facility_id": fac,
+                    "occurred_at": (base_time + timedelta(hours=idx)).isoformat(),
+                },
+            )
+            assert r.status_code == 201, r.text
+            assert r.json()["event"]["sequence"] == idx + 1
+
+        # Terminal DELIVERED rejects further normal events
+        after_terminal = client.post(
+            f"{SCANNER_URL}/api/v1/shipments/{tid}/events",
+            headers={"Idempotency-Key": f"lc-after-{tid}"},
+            json={
+                "event_type": "IN_TRANSIT",
+                "facility_id": "MAA",
+                "occurred_at": (base_time + timedelta(hours=20)).isoformat(),
+            },
+        )
+        assert after_terminal.status_code == 409
+
+        events = client.get(f"{SCANNER_URL}/api/v1/shipments/{tid}/events").json()
+        assert events["total"] == len(steps) + 1
+        seqs = [e["sequence"] for e in events["events"]]
+        assert seqs == list(range(1, len(steps) + 2))
+
+
+def test_idempotent_replay_and_conflicting_duplicate_keys() -> None:
+    tid = _tracking_id()
+    key = f"idem-create-{tid}"
+    with httpx.Client() as client:
+        first = _create_shipment(client, tid, key)
+        replay = _create_shipment(client, tid, key)
+        conflict = _create_shipment(client, tid, key, destination_facility="BLR")
+        dup_tracking = _create_shipment(client, tid, f"idem-other-{tid}")
+
+    assert first.status_code == 201
+    assert replay.status_code == 200
+    assert replay.json()["replayed"] is True
+    assert replay.json()["shipment"]["id"] == first.json()["shipment"]["id"]
+    assert conflict.status_code == 409
+    assert dup_tracking.status_code == 409
+
+
+async def test_20_concurrent_identical_and_distinct_submissions() -> None:
+    tid_same = _tracking_id("CC-SAME")
+    tid_dist = _tracking_id("CC-DIST")
+    base_time = datetime(2026, 12, 20, 8, 0, tzinfo=UTC)
+
+    async with httpx.AsyncClient(base_url=SCANNER_URL, timeout=10.0) as client:
+        # 20 concurrent identical shipment creations
+        same_create_key = f"conc-create-{tid_same}"
+        create_resps = await asyncio.gather(
+            *[
+                client.post(
+                    "/api/v1/shipments",
+                    headers={"Idempotency-Key": same_create_key},
+                    json={
+                        "tracking_id": tid_same,
+                        "origin_facility": "DEL",
+                        "destination_facility": "MAA",
+                    },
+                )
+                for _ in range(20)
+            ]
+        )
+        codes = [r.status_code for r in create_resps]
+        assert codes.count(201) == 1, codes
+        assert codes.count(200) == 19, codes
+        shipment_ids = {r.json()["shipment"]["id"] for r in create_resps}
+        assert len(shipment_ids) == 1
+
+        # 20 concurrent identical event submissions
+        same_evt_key = f"conc-evt-{tid_same}"
+        evt_payload = {
+            "event_type": "PICKED_UP",
+            "facility_id": "DEL",
+            "occurred_at": base_time.isoformat(),
+        }
+        evt_resps = await asyncio.gather(
+            *[
+                client.post(
+                    f"/api/v1/shipments/{tid_same}/events",
+                    headers={"Idempotency-Key": same_evt_key},
+                    json=evt_payload,
+                )
+                for _ in range(20)
+            ]
+        )
+        ecodes = [r.status_code for r in evt_resps]
+        assert ecodes.count(201) == 1, ecodes
+        assert ecodes.count(200) == 19, ecodes
+        assert len({r.json()["event"]["id"] for r in evt_resps}) == 1
+
+        # 20 concurrent distinct valid IN_TRANSIT events on another shipment
+        assert (
+            await client.post(
+                "/api/v1/shipments",
+                headers={"Idempotency-Key": f"dist-create-{tid_dist}"},
+                json={
+                    "tracking_id": tid_dist,
+                    "origin_facility": "DEL",
+                    "destination_facility": "MAA",
+                },
+            )
+        ).status_code == 201
+        assert (
+            await client.post(
+                f"/api/v1/shipments/{tid_dist}/events",
+                headers={"Idempotency-Key": f"dist-pickup-{tid_dist}"},
+                json={
+                    "event_type": "PICKED_UP",
+                    "facility_id": "DEL",
+                    "occurred_at": base_time.isoformat(),
+                },
+            )
+        ).status_code == 201
+
+        distinct_resps = await asyncio.gather(
+            *[
+                client.post(
+                    f"/api/v1/shipments/{tid_dist}/events",
+                    headers={"Idempotency-Key": f"dist-tr-{tid_dist}-{i}"},
+                    json={
+                        "event_type": "IN_TRANSIT",
+                        "facility_id": "BOM-HUB",
+                        "occurred_at": (base_time + timedelta(minutes=i + 1)).isoformat(),
+                    },
+                )
+                for i in range(20)
+            ]
+        )
+        assert all(r.status_code == 201 for r in distinct_resps)
+        stored = (await client.get(f"/api/v1/shipments/{tid_dist}/events")).json()
+        assert stored["total"] == 22
+        assert [e["sequence"] for e in stored["events"]] == list(range(1, 23))
+
+
+def test_runtime_role_cannot_modify_schema_or_mutate_events() -> None:
+    if not COMPOSE_PROJECT:
+        pytest.skip("Requires SCANNER_TEST_COMPOSE_PROJECT to run psql checks")
+
+    ddl = _psql_exec("CREATE TABLE unauthorized_test(id int);", user=SCANNER_DB_USER)
+    assert ddl.returncode != 0
+    upd = _psql_exec("UPDATE shipment_events SET facility_id = 'XXX';", user=SCANNER_DB_USER)
+    assert upd.returncode != 0
+    dele = _psql_exec("DELETE FROM shipment_events;", user=SCANNER_DB_USER)
+    assert dele.returncode != 0
+    mig = _psql_exec("SELECT count(*) FROM schema_migrations;", user=SCANNER_DB_USER)
+    assert mig.returncode != 0
+
+
+def test_transaction_rollback_leaves_no_orphan_event_or_outbox() -> None:
+    if not COMPOSE_PROJECT:
+        pytest.skip("Requires SCANNER_TEST_COMPOSE_PROJECT to verify DB rollback")
+
+    tid = _tracking_id("CC-RB")
+    with httpx.Client() as client:
+        created = _create_shipment(client, tid, f"rb-create-{tid}")
+    assert created.status_code == 201
+    sid = created.json()["shipment"]["id"]
+    eid = str(uuid4())
+    # Insert event then violate shipment_outbox CHECK constraint inside one transaction.
+    sql = (
+        f"BEGIN; "
+        f"INSERT INTO shipment_events (id, shipment_id, sequence, event_type, facility_id, "
+        f"occurred_at, ingested_at, correlation_id, idempotency_key, request_hash, schema_version) "
+        f"VALUES ('{eid}', '{sid}', 2, 'PICKED_UP', 'DEL', NOW(), NOW(), '{uuid4()}', "
+        f"'rb-key', 'rb-hash', 1); "
+        f"INSERT INTO shipment_outbox "
+        f"(id, event_id, status, created_at, published_at, attempt_count) "
+        f"VALUES ('{uuid4()}', '{eid}', 'PUBLISHED', NOW(), NULL, 0); "
+        f"COMMIT;"
+    )
+    res = _psql_exec(sql)
+    assert res.returncode != 0
+    assert (
+        _psql_exec(
+            f"SELECT count(*) FROM shipment_events WHERE shipment_id = '{sid}'"
+        ).stdout.strip()
+        == "1"
+    )
+    assert (
+        _psql_exec(f"SELECT count(*) FROM shipment_outbox WHERE event_id = '{eid}'").stdout.strip()
+        == "0"
+    )
+
+
+def test_migration_reexecution_is_idempotent() -> None:
+    if not COMPOSE_PROJECT:
+        pytest.skip("Requires SCANNER_TEST_COMPOSE_PROJECT")
+    res = _compose("run", "--rm", "scanner-migrate")
+    assert "migrations_complete" in res.stdout
+
+
+def test_redis_outage_does_not_block_scanner_and_pg_outage_recovers() -> None:
+    if not COMPOSE_PROJECT:
+        pytest.skip("Requires SCANNER_TEST_COMPOSE_PROJECT")
+
+    tid = _tracking_id("CC-FAIL")
+    scanner_cid = _compose("ps", "-q", "scanner").stdout.strip()
+    started_before = subprocess.run(
+        ["docker", "inspect", "-f", "{{.State.StartedAt}}", scanner_cid],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+
+    # Stop Redis: scanner must keep ingesting shipments
+    _compose("stop", "redis")
+    try:
+        with httpx.Client() as client:
+            assert client.get(f"{SCANNER_URL}/health/ready", timeout=5.0).status_code == 200
+            r = _create_shipment(client, tid, f"redis-down-{tid}")
+            assert r.status_code == 201
+    finally:
+        _compose("start", "redis")
+
+    # Stop PostgreSQL: scanner live=200, ready=503, writes=503; recover without restart
+    _compose("stop", "postgres")
+    try:
+        with httpx.Client() as client:
+            assert client.get(f"{SCANNER_URL}/health/live", timeout=5.0).status_code == 200
+            ready_down = client.get(f"{SCANNER_URL}/health/ready", timeout=5.0)
+            assert ready_down.status_code == 503
+            write_down = _create_shipment(
+                client, _tracking_id("CC-PGD"), f"pg-down-{uuid4().hex[:8]}"
+            )
+            assert write_down.status_code == 503
+            assert PG_PASSWORD not in write_down.text
+            assert SCANNER_DB_PASSWORD not in write_down.text
+    finally:
+        _compose("start", "postgres")
+
+    deadline = time.monotonic() + 30
+    recovered = False
+    with httpx.Client() as client:
+        while time.monotonic() < deadline:
+            if client.get(f"{SCANNER_URL}/health/ready", timeout=5.0).status_code == 200:
+                recovered = True
+                break
+            time.sleep(0.5)
+        assert recovered, "Scanner did not recover after PostgreSQL restart"
+        persisted = client.get(f"{SCANNER_URL}/api/v1/shipments/{tid}", timeout=5.0)
+        assert persisted.status_code == 200
+
+    started_after = subprocess.run(
+        ["docker", "inspect", "-f", "{{.State.StartedAt}}", scanner_cid],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    assert started_before == started_after
+
+
+def test_events_survive_scanner_and_postgres_container_restart() -> None:
+    if not COMPOSE_PROJECT:
+        pytest.skip("Requires SCANNER_TEST_COMPOSE_PROJECT")
+
+    tid = _tracking_id("CC-PERS")
+    with httpx.Client() as client:
+        assert _create_shipment(client, tid, f"pers-{tid}").status_code == 201
+    _compose("restart", "postgres", "scanner")
+    deadline = time.monotonic() + 30
+    recovered = False
+    with httpx.Client() as client:
+        while time.monotonic() < deadline:
+            try:
+                if client.get(f"{SCANNER_URL}/health/ready", timeout=5.0).status_code == 200:
+                    recovered = True
+                    break
+            except httpx.RequestError:
+                pass
+            time.sleep(0.5)
+        assert recovered, "Scanner did not recover after restart"
+        resp = client.get(f"{SCANNER_URL}/api/v1/shipments/{tid}/events", timeout=5.0)
+        assert resp.status_code == 200
+        assert resp.json()["total"] == 1
