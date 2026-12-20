@@ -204,6 +204,10 @@
   transform: translateY(-2px);
 }
 
+.primaryCta:focus-visible {
+  outline-color: var(--mint-ink);
+}
+
 .secondaryCta {
   color: var(--mint-ink);
   text-decoration: none;
