@@ -209,8 +209,8 @@ export function LandingPage() {
                 <div ref={heroCopyRef} className={styles.copyColumn}>
                   <p className={styles.tagline}>Every failure leaves a trail.</p>
                   <p className={styles.supporting}>
-                    When a shipment update stalls between scanner, queue, worker, and database,
-                    CausalChain traces the disruption to its real source.
+                    Designed to trace shipment disruptions across scanner, queue, worker, and
+                    database. Use the Live Console today for real API, PostgreSQL, and Redis health.
                   </p>
 
                   <div className={styles.actions}>
@@ -284,13 +284,18 @@ export function LandingPage() {
 
               {!reducedMotion && (
                 <div ref={journeyCopyRef} className={styles.journeyCopy} data-testid="journey-intro">
-                  <span className={styles.illustrativeTag}>Illustrative walkthrough</span>
+                  <span className={styles.illustrativeTag}>
+                    Illustrative journey — not live shipments
+                  </span>
                   <h2 className={styles.journeyTitle}>From scan to tracking update.</h2>
                   <p className={styles.journeyText}>
-                    Every shipment update crosses a scanner, Redis queue, background worker,
-                    PostgreSQL store, and tracking API. This walkthrough illustrates the route;
-                    live service status stays in the Console.
+                    This animation illustrates a planned shipment path across scanner, Redis queue,
+                    background worker, PostgreSQL, and tracking API. No live shipment traffic is
+                    shown here; current service readiness is available in the Live Console.
                   </p>
+                  <Link to="/console" className={styles.journeyLink}>
+                    Open Live Console
+                  </Link>
                 </div>
               )}
 
@@ -304,14 +309,21 @@ export function LandingPage() {
         {reducedMotion && (
           <section className={styles.journeyReducedBand} aria-labelledby="journey-reduced-heading">
             <div className={styles.journeyReducedInner}>
-              <span className={styles.illustrativeTag}>Illustrative walkthrough</span>
+              <span className={styles.illustrativeTag}>
+                Illustrative journey — not live shipments
+              </span>
               <h2 id="journey-reduced-heading" className={styles.journeyTitle}>
                 From scan to tracking update.
               </h2>
               <p className={styles.journeyText}>
-                Live shipment pipelines connect across scanner, Redis, worker, PostgreSQL, and
-                tracking API. Motion transitions are reduced according to your system preference.
+                This section illustrates a planned shipment path across scanner, Redis queue,
+                background worker, PostgreSQL, and tracking API. No live shipment traffic is shown
+                here; current API, PostgreSQL, and Redis health lives in the Live Console. Motion
+                transitions are reduced according to your system preference.
               </p>
+              <Link to="/console" className={styles.journeyLink}>
+                Open Live Console
+              </Link>
             </div>
           </section>
         )}
@@ -330,23 +342,23 @@ export function LandingPage() {
 
             <ol className={styles.steps}>
               <li className={styles.step}>
-                <h3 className={styles.stepTitle}>Check live readiness</h3>
+                <h3 className={styles.stepTitle}>Live health console (available now)</h3>
                 <p className={styles.stepText}>
-                  Inspect real API, PostgreSQL, and Redis status with explicit stale and
-                  disconnected alerts.
+                  Monitors real API, PostgreSQL, and Redis readiness with explicit healthy,
+                  degraded, stale, and disconnected states.
                 </p>
               </li>
               <li className={styles.step}>
-                <h3 className={styles.stepTitle}>Trace the failure path</h3>
+                <h3 className={styles.stepTitle}>Failure path tracing (planned)</h3>
                 <p className={styles.stepText}>
-                  Correlate service logs, latency shifts, and deployment changes across the
+                  Will correlate service logs, latency shifts, and deployment changes across the
                   shipment pipeline using read-only tools.
                 </p>
               </li>
               <li className={styles.step}>
-                <h3 className={styles.stepTitle}>Approve every change</h3>
+                <h3 className={styles.stepTitle}>Human-approved actions (planned)</h3>
                 <p className={styles.stepText}>
-                  Proposed fixes stay out-of-band as reviewable packages until an engineer
+                  Proposed fixes will remain reviewable out-of-band packages until an engineer
                   explicitly authorizes action.
                 </p>
               </li>

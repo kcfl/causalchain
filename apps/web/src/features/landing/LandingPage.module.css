@@ -313,6 +313,21 @@
   max-width: 46ch;
 }
 
+.journeyLink {
+  margin-top: 4px;
+  color: #231C08;
+  text-decoration: none;
+  font-size: 0.9375rem;
+  font-weight: 600;
+  padding: 6px 2px;
+  border-bottom: 1.5px solid rgba(35, 28, 8, 0.55);
+  transition: border-color var(--duration-fast) var(--ease-snappy);
+}
+
+.journeyLink:hover {
+  border-bottom-color: #231C08;
+}
+
 .journeyReducedBand {
   background: #FFE169;
   color: #231C08;

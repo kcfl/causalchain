@@ -25,8 +25,10 @@ describe('LandingPage', () => {
 
     expect(screen.getByRole('heading', { level: 1, name: 'CAUSALCHAIN' })).toBeInTheDocument();
     expect(screen.getByText('Every failure leaves a trail.')).toBeInTheDocument();
-    expect(screen.getAllByRole('link', { name: 'Open Live Console' })).toHaveLength(2);
+    expect(screen.getAllByRole('link', { name: 'Open Live Console' }).length).toBeGreaterThanOrEqual(2);
     expect(screen.getAllByRole('link', { name: 'How it works' })).toHaveLength(2);
+    expect(screen.getByText(/Illustrative journey — not live shipments/i)).toBeInTheDocument();
+    expect(screen.getByText(/Live health console \(available now\)/i)).toBeInTheDocument();
 
     // Developer emotion toggle bar must stay removed from the public hero.
     expect(screen.queryByText('PAX state')).not.toBeInTheDocument();
