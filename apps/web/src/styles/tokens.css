@@ -1,0 +1,39 @@
+:root {
+  /* Landing opening scene (Mint) */
+  --mint-bg: #B8F2D6;
+  --mint-bg-soft: #C7F5DF;
+  --mint-ink: #10241C;
+  --mint-ink-muted: #214034;
+  --mint-border: rgba(16, 36, 28, 0.22);
+  --mint-border-strong: rgba(16, 36, 28, 0.45);
+  --pax-body: #D96016;
+  --pax-tape: #E3CFA9;
+  --pax-label: #F6F3EC;
+
+  /* Console operational surface (Midnight) */
+  --console-bg: #0C1220;
+  --console-surface: #131B2C;
+  --console-elevated: #192338;
+  --console-border: #25324B;
+  --console-border-strong: #374969;
+  --console-ink: #EEF2F7;
+  --console-ink-secondary: #A9B6C9;
+  --console-ink-muted: #7F8FA6;
+  --status-healthy: #5CC8FF;
+  --status-warning: #F0B449;
+  --status-critical: #E55D5B;
+  --status-neutral: #8DA2BC;
+
+  /* Typography */
+  --font-display: 'Bricolage Grotesque', 'Inter', system-ui, -apple-system, sans-serif;
+  --font-sans: 'Inter', system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --font-mono: ui-monospace, 'Cascadia Code', 'SFMono-Regular', Consolas, monospace;
+
+  /* Radii & Motion */
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-pill: 999px;
+  --ease-snappy: cubic-bezier(0.2, 0, 0, 1);
+  --duration-fast: 150ms;
+  --duration-base: 220ms;
+}
