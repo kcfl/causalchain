@@ -16,7 +16,7 @@ beforeEach(() => {
 });
 
 describe('LandingPage', () => {
-  it('renders hero copy, working navigation, and SVG fallback when WebGL is unavailable', () => {
+  it('renders clean hero copy, no developer state buttons, and SVG fallback without WebGL', () => {
     render(
       <MemoryRouter>
         <LandingPage />
@@ -25,31 +25,33 @@ describe('LandingPage', () => {
 
     expect(screen.getByRole('heading', { level: 1, name: 'CAUSALCHAIN' })).toBeInTheDocument();
     expect(screen.getByText('Every failure leaves a trail.')).toBeInTheDocument();
-    expect(screen.getByRole('link', { name: 'How it works' })).toHaveAttribute(
-      'href',
-      '#how-it-works',
-    );
     expect(screen.getAllByRole('link', { name: 'Open Live Console' })).toHaveLength(2);
-    // jsdom has no WebGL context, so the accessible SVG fallback must render immediately.
+    expect(screen.getAllByRole('link', { name: 'How it works' })).toHaveLength(2);
+
+    // Developer emotion toggle bar must stay removed from the public hero.
+    expect(screen.queryByText('PAX state')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Idle' })).not.toBeInTheDocument();
+    expect(screen.queryByText(/Phase 3A/i)).not.toBeInTheDocument();
+
+    // jsdom has no WebGL context, so the original SVG fallback renders immediately.
     expect(screen.getByTestId('pax-fallback')).toBeInTheDocument();
   });
 
-  it('cycles PAX emotional states via keyboard-accessible controls', async () => {
+  it('cycles PAX reactions on keyboard/click activation without visible dev controls', () => {
     render(
       <MemoryRouter>
         <LandingPage />
       </MemoryRouter>,
     );
 
-    const curiousBtn = screen.getByRole('button', { name: 'Curious' });
-    const surprisedBtn = screen.getByRole('button', { name: 'Surprised' });
+    const paxBtn = screen.getByRole('button', { name: /Interact with PAX/i });
+    const stage = screen.getByTestId('pax-stage');
+    expect(stage).toHaveAttribute('data-pax-emotion', 'idle');
 
-    fireEvent.click(curiousBtn);
-    expect(curiousBtn).toHaveAttribute('aria-pressed', 'true');
-    expect(screen.getByRole('img', { name: /curious state/i })).toBeInTheDocument();
+    fireEvent.click(paxBtn);
+    expect(stage).toHaveAttribute('data-pax-emotion', 'curious');
 
-    fireEvent.click(surprisedBtn);
-    expect(surprisedBtn).toHaveAttribute('aria-pressed', 'true');
-    expect(screen.getByRole('img', { name: /surprised state/i })).toBeInTheDocument();
+    fireEvent.click(paxBtn);
+    expect(stage).toHaveAttribute('data-pax-emotion', 'surprised');
   });
 });

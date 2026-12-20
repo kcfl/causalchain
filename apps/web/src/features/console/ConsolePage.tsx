@@ -1,26 +1,63 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useEffect } from 'react';
 import { Link } from 'react-router';
 import { CausalMark } from '../../app/CausalMark';
-import { formatLatencyMs, formatUptime, formatUtcTimestamp } from '../../lib/format';
 import {
-  SYSTEM_STATUS_ENDPOINT,
-  fetchSystemStatus,
-  type DependencyCheck,
-  type StatusFetchResult,
-} from '../../services/api/systemStatus';
+  useSystemStatusPolling,
+  type ConsoleStatusKind,
+} from '../../hooks/useSystemStatusPolling';
+import { formatLatencyMs, formatUptime, formatUtcTimestamp } from '../../lib/format';
+import type { DependencyCheck } from '../../services/api/systemStatus';
 import styles from './ConsolePage.module.css';
 
-type ConnectionState =
-  | { phase: 'checking'; lastResult: StatusFetchResult | null }
-  | { phase: 'ready'; result: Extract<StatusFetchResult, { ok: true }> }
-  | { phase: 'disconnected'; result: Extract<StatusFetchResult, { ok: false }> };
+function StatusBadgeLabel({ kind }: { kind: ConsoleStatusKind }) {
+  switch (kind) {
+    case 'connecting':
+      return <>Connecting…</>;
+    case 'healthy':
+      return <>Healthy</>;
+    case 'degraded':
+      return <>Degraded</>;
+    case 'stale':
+      return <>Stale</>;
+    case 'disconnected':
+      return <>Disconnected</>;
+  }
+}
 
-function renderDependencyState(dep: DependencyCheck | null, checking: boolean) {
-  if (checking) {
+function getBadgeClass(kind: ConsoleStatusKind): string {
+  switch (kind) {
+    case 'connecting':
+      return styles.statusConnecting;
+    case 'healthy':
+      return styles.statusHealthy;
+    case 'degraded':
+      return styles.statusDegraded;
+    case 'stale':
+      return styles.statusStale;
+    case 'disconnected':
+      return styles.statusDisconnected;
+  }
+}
+
+function DependencyStatusCell({
+  dep,
+  kind,
+}: {
+  dep: DependencyCheck | null;
+  kind: ConsoleStatusKind;
+}) {
+  if (kind === 'connecting' && !dep) {
     return <span className={styles.skeletonRow} aria-label="Loading…" />;
   }
   if (!dep) {
     return <span className={styles.depUnknown}>Unavailable</span>;
+  }
+  if (kind === 'stale') {
+    return (
+      <span className={styles.depStale}>
+        {dep.status === 'healthy' ? 'Last seen healthy (stale)' : 'Last seen unhealthy (stale)'}
+      </span>
+    );
   }
   return dep.status === 'healthy' ? (
     <span className={styles.depHealthy}>Healthy</span>
@@ -29,67 +66,42 @@ function renderDependencyState(dep: DependencyCheck | null, checking: boolean) {
   );
 }
 
+function formatRetryInterval(ms: number | null): string {
+  if (ms === null) return '—';
+  return `${Math.round(ms / 1000)}\u00a0s`;
+}
+
 export function ConsolePage() {
-  const [state, setState] = useState<ConnectionState>({
-    phase: 'checking',
-    lastResult: null,
-  });
-
-  const applyResult = useCallback((result: StatusFetchResult) => {
-    if (result.ok) {
-      setState({ phase: 'ready', result });
-    } else {
-      setState({ phase: 'disconnected', result });
-    }
-  }, []);
-
-  const handleRefresh = useCallback(async () => {
-    setState((prev) => ({
-      phase: 'checking',
-      lastResult: prev.phase === 'checking' ? prev.lastResult : prev.result,
-    }));
-    const result = await fetchSystemStatus();
-    applyResult(result);
-  }, [applyResult]);
+  const {
+    kind,
+    isFetching,
+    isPaused,
+    data,
+    lastError,
+    lastSuccessAt,
+    lastCheckedAt,
+    nextRetryDelayMs,
+    refreshNow,
+  } = useSystemStatusPolling();
 
   useEffect(() => {
-    document.title = 'Console — CausalChain';
+    document.title = 'Live Console — CausalChain';
     const metaTheme = document.querySelector('meta[name="theme-color"]');
     metaTheme?.setAttribute('content', '#0C1220');
+  }, []);
 
-    const controller = new AbortController();
-    void fetchSystemStatus({ signal: controller.signal }).then((result) => {
-      if (!controller.signal.aborted) {
-        applyResult(result);
-      }
-    });
-    return () => controller.abort();
-  }, [applyResult]);
+  const unhealthyDeps = data
+    ? [
+        data.dependencies.postgres.status !== 'healthy'
+          ? `PostgreSQL (${data.dependencies.postgres.error ?? 'unhealthy'})`
+          : null,
+        data.dependencies.redis.status !== 'healthy'
+          ? `Redis (${data.dependencies.redis.error ?? 'unhealthy'})`
+          : null,
+      ].filter((item): item is string => item !== null)
+    : [];
 
-  const isChecking = state.phase === 'checking';
-  const liveData = state.phase === 'ready' ? state.result.data : null;
-  const errorResult = state.phase === 'disconnected' ? state.result : null;
-  const lastCheckedAt =
-    state.phase === 'ready'
-      ? state.result.checkedAt
-      : state.phase === 'disconnected'
-        ? state.result.checkedAt
-        : state.lastResult?.checkedAt ?? null;
-
-  let badgeText = 'Checking backend…';
-  let badgeClass = styles.statusChecking;
-  if (liveData) {
-    if (liveData.ready) {
-      badgeText = 'Backend connected · Ready';
-      badgeClass = styles.statusConnected;
-    } else {
-      badgeText = 'Backend connected · Not ready';
-      badgeClass = styles.statusDegraded;
-    }
-  } else if (errorResult) {
-    badgeText = 'Disconnected';
-    badgeClass = styles.statusDisconnected;
-  }
+  const isStale = kind === 'stale';
 
   return (
     <div className={styles.page}>
@@ -103,20 +115,20 @@ export function ConsolePage() {
             <CausalMark size={22} />
             <span translate="no">CausalChain</span>
           </Link>
-          <span className={styles.modeTag}>Read-only foundation</span>
+          <span className={styles.modeTag}>Read-only</span>
         </div>
 
         <nav className={styles.navActions} aria-label="Console navigation">
           <Link to="/" className={styles.linkButton}>
-            Back to overview
+            Overview
           </Link>
           <button
             type="button"
             className={styles.refreshButton}
-            onClick={() => void handleRefresh()}
-            disabled={isChecking}
+            onClick={refreshNow}
+            disabled={isFetching}
           >
-            {isChecking ? 'Checking…' : 'Refresh status'}
+            {isFetching ? 'Checking…' : 'Refresh status'}
           </button>
         </nav>
       </header>
@@ -124,195 +136,200 @@ export function ConsolePage() {
       <main id="console-main" className={styles.main}>
         <section className={styles.header}>
           <div className={styles.titleGroup}>
-            <h1 className={styles.title}>Investigation Console</h1>
+            <h1 className={styles.title}>Live System Status</h1>
             <p className={styles.subtitle}>
-              Operational status surface backed exclusively by{' '}
-              <code className={styles.mono} translate="no">
-                {SYSTEM_STATUS_ENDPOINT}
-              </code>
-              . No simulated metrics or fallback incidents are displayed when the backend is offline.
+              Operational readiness across the investigation API, PostgreSQL, and Redis.
             </p>
           </div>
-          <div
-            className={`${styles.statusBadge} ${badgeClass}`}
-            role="status"
-            aria-live="polite"
-          >
-            {badgeText}
+          <div className={styles.statusCluster}>
+            <span className={styles.pollNote}>
+              {isPaused
+                ? 'Polling paused while tab is hidden'
+                : nextRetryDelayMs
+                  ? `Auto-check every ${formatRetryInterval(nextRetryDelayMs)}`
+                  : 'Checking…'}
+            </span>
+            <div
+              className={`${styles.statusBadge} ${getBadgeClass(kind)}`}
+              data-status={kind}
+              role="status"
+              aria-live="polite"
+            >
+              <StatusBadgeLabel kind={kind} />
+            </div>
           </div>
         </section>
 
-        {errorResult && (
+        {kind === 'disconnected' && lastError && (
           <section
-            className={`${styles.noticePanel} ${styles.noticeDisconnected}`}
-            aria-labelledby="connection-notice-title"
+            className={`${styles.noticePanel} ${styles.noticeCritical}`}
+            aria-labelledby="disconnected-title"
           >
-            <h2 id="connection-notice-title" className={styles.noticeTitle}>
-              Awaiting backend connection
+            <h2 id="disconnected-title" className={styles.noticeTitle}>
+              Backend unreachable
             </h2>
             <p className={styles.noticeText}>
-              {errorResult.message} Start the API service on the configured local target (default{' '}
-              <code className={styles.mono} translate="no">
-                http://127.0.0.1:8000
-              </code>
-              ) and select Refresh status.
+              {lastError.message} Verify the service is running and wait for the next check or
+              select Refresh status.
             </p>
             <p className={styles.noticeMeta}>
               <span>
-                Error class: <code className={styles.mono}>{errorResult.kind}</code>
+                Error: <code className={styles.mono}>{lastError.kind}</code>
               </span>
-              {errorResult.statusCode !== undefined && (
+              {lastError.statusCode !== undefined && (
                 <span>
-                  HTTP status: <code className={styles.mono}>{errorResult.statusCode}</code>
+                  HTTP <code className={styles.mono}>{lastError.statusCode}</code>
                 </span>
               )}
-              {lastCheckedAt && <span>Last checked: {formatUtcTimestamp(lastCheckedAt)}</span>}
+              {nextRetryDelayMs !== null && (
+                <span>Next retry: {formatRetryInterval(nextRetryDelayMs)}</span>
+              )}
+              {lastCheckedAt && <span>Checked: {formatUtcTimestamp(lastCheckedAt)}</span>}
             </p>
           </section>
         )}
 
-        {isChecking && !liveData && (
-          <section className={styles.noticePanel} aria-live="polite">
-            <h2 className={styles.noticeTitle}>Contacting backend…</h2>
+        {kind === 'stale' && (
+          <section
+            className={`${styles.noticePanel} ${styles.noticeWarning}`}
+            aria-labelledby="stale-title"
+          >
+            <h2 id="stale-title" className={styles.noticeTitle}>
+              Showing stale observations — current health unconfirmed
+            </h2>
             <p className={styles.noticeText}>
-              Requesting live readiness data from{' '}
-              <code className={styles.mono} translate="no">
-                {SYSTEM_STATUS_ENDPOINT}
-              </code>
-              .
+              {lastError
+                ? `${lastError.message} Values below reflect the last successful check and must not be read as current healthy state.`
+                : 'No fresh status update arrived within the freshness window. Values below are out of date.'}
+            </p>
+            <p className={styles.noticeMeta}>
+              {lastSuccessAt && (
+                <span>Last successful observation: {formatUtcTimestamp(lastSuccessAt)}</span>
+              )}
+              {lastCheckedAt && <span>Last attempt: {formatUtcTimestamp(lastCheckedAt)}</span>}
+              {nextRetryDelayMs !== null && (
+                <span>Next retry: {formatRetryInterval(nextRetryDelayMs)}</span>
+              )}
             </p>
           </section>
         )}
 
-        <section className={styles.section} aria-labelledby="runtime-status-heading">
-          <h2 id="runtime-status-heading" className={styles.sectionTitle}>
-            Runtime Status
-          </h2>
-          <div className={styles.tableWrap}>
-            <table className={styles.table}>
-              <thead>
-                <tr>
-                  <th scope="col">Field</th>
-                  <th scope="col">Observed Value</th>
-                  <th scope="col">Source</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr>
-                  <td>Application</td>
-                  <td className={styles.mono} translate="no">
-                    {isChecking ? (
-                      <span className={styles.skeletonRow} aria-label="Loading…" />
-                    ) : (
-                      liveData?.application ?? 'Unavailable'
-                    )}
-                  </td>
-                  <td>API contract</td>
-                </tr>
-                <tr>
-                  <td>Version</td>
-                  <td className={styles.mono} translate="no">
-                    {isChecking ? (
-                      <span className={styles.skeletonRow} aria-label="Loading…" />
-                    ) : (
-                      liveData?.version ?? 'Unavailable'
-                    )}
-                  </td>
-                  <td>API contract</td>
-                </tr>
-                <tr>
-                  <td>Readiness</td>
-                  <td>
-                    {isChecking ? (
-                      <span className={styles.skeletonRow} aria-label="Loading…" />
-                    ) : liveData ? (
-                      liveData.ready ? (
-                        <span className={styles.depHealthy}>Ready</span>
-                      ) : (
-                        <span className={styles.depUnhealthy}>Not ready</span>
-                      )
-                    ) : (
-                      <span className={styles.depUnknown}>Unavailable</span>
-                    )}
-                  </td>
-                  <td>API contract</td>
-                </tr>
-                <tr>
-                  <td>Uptime</td>
-                  <td className={styles.mono}>
-                    {isChecking ? (
-                      <span className={styles.skeletonRow} aria-label="Loading…" />
-                    ) : liveData ? (
-                      formatUptime(liveData.uptime_seconds)
-                    ) : (
-                      'Unavailable'
-                    )}
-                  </td>
-                  <td>API contract</td>
-                </tr>
-                <tr>
-                  <td>Server timestamp</td>
-                  <td className={styles.mono}>
-                    {isChecking ? (
-                      <span className={styles.skeletonRow} aria-label="Loading…" />
-                    ) : liveData ? (
-                      formatUtcTimestamp(liveData.timestamp)
-                    ) : (
-                      'Unavailable'
-                    )}
-                  </td>
-                  <td>UTC ISO-8601</td>
-                </tr>
-              </tbody>
-            </table>
+        {kind === 'degraded' && (
+          <section
+            className={`${styles.noticePanel} ${styles.noticeWarning}`}
+            aria-labelledby="degraded-title"
+          >
+            <h2 id="degraded-title" className={styles.noticeTitle}>
+              Service degraded — dependency check failing
+            </h2>
+            <p className={styles.noticeText}>
+              The API is responding, but readiness failed for:{' '}
+              <strong>{unhealthyDeps.join(', ') || 'one or more dependencies'}</strong>.
+            </p>
+          </section>
+        )}
+
+        <section
+          className={`${styles.summaryGrid} ${isStale ? styles.staleDim : ''}`}
+          aria-label="Service summary"
+        >
+          <div className={styles.summaryCell}>
+            <span className={styles.summaryLabel}>Service</span>
+            <span className={`${styles.summaryValue} ${styles.mono}`} translate="no">
+              {kind === 'connecting' && !data ? (
+                <span className={styles.skeletonRow} aria-label="Loading…" />
+              ) : (
+                data?.application ?? 'Unavailable'
+              )}
+            </span>
+          </div>
+          <div className={styles.summaryCell}>
+            <span className={styles.summaryLabel}>Version</span>
+            <span className={`${styles.summaryValue} ${styles.mono}`} translate="no">
+              {kind === 'connecting' && !data ? (
+                <span className={styles.skeletonRow} aria-label="Loading…" />
+              ) : (
+                data?.version ?? 'Unavailable'
+              )}
+            </span>
+          </div>
+          <div className={styles.summaryCell}>
+            <span className={styles.summaryLabel}>Uptime</span>
+            <span className={`${styles.summaryValue} ${styles.mono}`}>
+              {kind === 'connecting' && !data ? (
+                <span className={styles.skeletonRow} aria-label="Loading…" />
+              ) : data ? (
+                formatUptime(data.uptime_seconds)
+              ) : (
+                'Unavailable'
+              )}
+            </span>
+          </div>
+          <div className={styles.summaryCell}>
+            <span className={styles.summaryLabel}>Last observed</span>
+            <span className={`${styles.summaryValue} ${styles.mono}`}>
+              {lastSuccessAt ? formatUtcTimestamp(lastSuccessAt) : 'None yet'}
+            </span>
           </div>
         </section>
 
-        <section className={styles.section} aria-labelledby="dependency-status-heading">
-          <h2 id="dependency-status-heading" className={styles.sectionTitle}>
-            Backend Dependencies
-          </h2>
-          <div className={styles.tableWrap}>
+        <section className={styles.section} aria-labelledby="dependencies-heading">
+          <div className={styles.sectionHeader}>
+            <h2 id="dependencies-heading" className={styles.sectionTitle}>
+              Dependencies
+            </h2>
+            <span className={styles.sectionMeta}>
+              {data
+                ? `${isStale ? 'Stale observation from' : 'Observed'} ${formatUtcTimestamp(data.timestamp)}`
+                : 'No live observation'}
+            </span>
+          </div>
+
+          <div className={`${styles.tableWrap} ${isStale ? styles.staleDim : ''}`}>
             <table className={styles.table}>
               <thead>
                 <tr>
                   <th scope="col">Dependency</th>
-                  <th scope="col">Status</th>
+                  <th scope="col">State</th>
                   <th scope="col">Latency</th>
-                  <th scope="col">Error Code</th>
+                  <th scope="col">Error</th>
                 </tr>
               </thead>
               <tbody>
                 <tr>
                   <td translate="no">PostgreSQL</td>
-                  <td>{renderDependencyState(liveData?.dependencies.postgres ?? null, isChecking)}</td>
+                  <td>
+                    <DependencyStatusCell dep={data?.dependencies.postgres ?? null} kind={kind} />
+                  </td>
                   <td className={styles.mono}>
-                    {isChecking ? (
+                    {kind === 'connecting' && !data ? (
                       <span className={styles.skeletonRow} aria-label="Loading…" />
-                    ) : liveData ? (
-                      formatLatencyMs(liveData.dependencies.postgres.latency_ms)
+                    ) : data ? (
+                      formatLatencyMs(data.dependencies.postgres.latency_ms)
                     ) : (
                       '—'
                     )}
                   </td>
                   <td className={styles.mono} translate="no">
-                    {liveData?.dependencies.postgres.error ?? '—'}
+                    {data?.dependencies.postgres.error ?? '—'}
                   </td>
                 </tr>
                 <tr>
                   <td translate="no">Redis</td>
-                  <td>{renderDependencyState(liveData?.dependencies.redis ?? null, isChecking)}</td>
+                  <td>
+                    <DependencyStatusCell dep={data?.dependencies.redis ?? null} kind={kind} />
+                  </td>
                   <td className={styles.mono}>
-                    {isChecking ? (
+                    {kind === 'connecting' && !data ? (
                       <span className={styles.skeletonRow} aria-label="Loading…" />
-                    ) : liveData ? (
-                      formatLatencyMs(liveData.dependencies.redis.latency_ms)
+                    ) : data ? (
+                      formatLatencyMs(data.dependencies.redis.latency_ms)
                     ) : (
                       '—'
                     )}
                   </td>
                   <td className={styles.mono} translate="no">
-                    {liveData?.dependencies.redis.error ?? '—'}
+                    {data?.dependencies.redis.error ?? '—'}
                   </td>
                 </tr>
               </tbody>
@@ -320,37 +337,16 @@ export function ConsolePage() {
           </div>
         </section>
 
-        <section className={styles.section} aria-labelledby="upcoming-heading">
-          <h2 id="upcoming-heading" className={styles.sectionTitle}>
-            Pending Backend Integrations
-          </h2>
-          <ul className={styles.scopeList}>
-            <li className={styles.scopeItem}>
-              <h3 className={styles.scopeName}>Live Service Topology</h3>
-              <p className={styles.scopeDetail}>
-                Awaiting topology and SSE telemetry endpoints from the backend service.
-              </p>
-            </li>
-            <li className={styles.scopeItem}>
-              <h3 className={styles.scopeName}>Evidence &amp; Hypotheses</h3>
-              <p className={styles.scopeDetail}>
-                Redacted evidence explorer and ranked causal findings require backend investigation APIs.
-              </p>
-            </li>
-            <li className={styles.scopeItem}>
-              <h3 className={styles.scopeName}>Human Approval</h3>
-              <p className={styles.scopeDetail}>
-                Remediation remains disabled and out-of-band until authorization contracts are finalized.
-              </p>
-            </li>
-          </ul>
-        </section>
+        <p className={styles.scopeNote}>
+          Read-only monitoring view. Incident timelines, service topology, redacted evidence, and
+          human-approved remediation packages appear as their live data streams come online.
+        </p>
       </main>
 
       <footer className={styles.footer}>
-        <span>CausalChain Console Foundation · Phase 3A.1</span>
+        <span>CausalChain · Live Console</span>
         <span>
-          {lastCheckedAt ? `Last probe: ${formatUtcTimestamp(lastCheckedAt)}` : 'No probe completed yet'}
+          {lastCheckedAt ? `Last check: ${formatUtcTimestamp(lastCheckedAt)}` : 'Waiting for check'}
         </span>
       </footer>
     </div>

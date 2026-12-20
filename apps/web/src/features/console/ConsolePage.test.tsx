@@ -1,7 +1,11 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ConsolePage } from './ConsolePage';
+
+beforeEach(() => {
+  Object.defineProperty(document, 'hidden', { configurable: true, value: false });
+});
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -24,27 +28,29 @@ describe('ConsolePage', () => {
     await waitFor(() => {
       expect(screen.getByText('Disconnected')).toBeInTheDocument();
     });
-    expect(screen.getByText('Awaiting backend connection')).toBeInTheDocument();
-    expect(screen.getAllByText('Unavailable').length).toBeGreaterThanOrEqual(5);
-    expect(screen.getByRole('link', { name: 'Back to overview' })).toHaveAttribute('href', '/');
+    expect(screen.getByText('Backend unreachable')).toBeInTheDocument();
+    expect(screen.getAllByText('Unavailable').length).toBeGreaterThanOrEqual(4);
+    expect(screen.getByRole('link', { name: 'Overview' })).toHaveAttribute('href', '/');
   });
 
-  it('renders exact values returned by /api/v1/system/status when connected', async () => {
-    const fetchMock = vi.fn().mockResolvedValue(
-      new Response(
-        JSON.stringify({
-          application: 'causalchain-api',
-          version: '0.1.0',
-          timestamp: '2026-12-20T00:05:00Z',
-          ready: true,
-          status: 'ready',
-          uptime_seconds: 125,
-          dependencies: {
-            postgres: { status: 'healthy', latency_ms: 2.4 },
-            redis: { status: 'healthy', latency_ms: 0.9 },
-          },
-        }),
-        { status: 200, headers: { 'Content-Type': 'application/json' } },
+  it('renders live values when backend is healthy and refreshes manually', async () => {
+    const fetchMock = vi.fn().mockImplementation(() =>
+      Promise.resolve(
+        new Response(
+          JSON.stringify({
+            application: 'causalchain-api',
+            version: '0.1.0',
+            timestamp: '2026-12-20T06:00:00Z',
+            ready: true,
+            status: 'ready',
+            uptime_seconds: 125,
+            dependencies: {
+              postgres: { status: 'healthy', latency_ms: 2.4 },
+              redis: { status: 'healthy', latency_ms: 0.9 },
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
       ),
     );
     vi.stubGlobal('fetch', fetchMock);
@@ -52,10 +58,9 @@ describe('ConsolePage', () => {
     renderConsole();
 
     await waitFor(() => {
-      expect(screen.getByText('Backend connected · Ready')).toBeInTheDocument();
+      expect(screen.getByText('Healthy', { selector: '[data-status="healthy"]' })).toBeInTheDocument();
     });
     expect(screen.getByText('causalchain-api')).toBeInTheDocument();
-    expect(screen.getByText('0.1.0')).toBeInTheDocument();
     expect(screen.getByText('2m 5s')).toBeInTheDocument();
     expect(screen.getByText('2.4 ms')).toBeInTheDocument();
 
@@ -63,5 +68,35 @@ describe('ConsolePage', () => {
     await waitFor(() => {
       expect(fetchMock).toHaveBeenCalledTimes(2);
     });
+  });
+
+  it('displays degraded banner and unhealthy error code when Redis fails', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(
+        new Response(
+          JSON.stringify({
+            application: 'causalchain-api',
+            version: '0.1.0',
+            timestamp: '2026-12-20T06:01:00Z',
+            ready: false,
+            status: 'not_ready',
+            uptime_seconds: 185,
+            dependencies: {
+              postgres: { status: 'healthy', latency_ms: 2.1 },
+              redis: { status: 'unhealthy', error: 'unavailable' },
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      ),
+    );
+
+    renderConsole();
+
+    await waitFor(() => {
+      expect(screen.getByText('Degraded')).toBeInTheDocument();
+    });
+    expect(screen.getByText(/Redis \(unavailable\)/i)).toBeInTheDocument();
   });
 });

@@ -10,6 +10,8 @@ interface PaxMascotProps {
   reducedMotion: boolean;
   motionRef: React.RefObject<PaxMotionChannels>;
   onInteract: () => void;
+  onStageHoverChange: (hovered: boolean) => void;
+  onFirstFrame?: () => void;
 }
 
 const BODY_W = 1.66;
@@ -27,6 +29,8 @@ export function PaxMascot({
   reducedMotion,
   motionRef,
   onInteract,
+  onStageHoverChange,
+  onFirstFrame,
 }: PaxMascotProps) {
   const rootRef = useRef<THREE.Group>(null);
   const bodyScaleRef = useRef<THREE.Group>(null);
@@ -42,9 +46,11 @@ export function PaxMascot({
   const shadowRef = useRef<THREE.Mesh>(null);
   const shadowMatRef = useRef<THREE.MeshBasicMaterial>(null);
   const eyeSocketGroupRef = useRef<THREE.Group>(null);
+  const firstFrameFiredRef = useRef(false);
+  const statsFrameRef = useRef(0);
 
   const blinkRef = useRef({
-    nextAt: 2.8,
+    nextAt: 2.9,
     closing: false,
     progress: 0,
     elapsed: 0,
@@ -180,7 +186,7 @@ export function PaxMascot({
     const cheek = new THREE.MeshBasicMaterial({
       color: '#E06B3E',
       transparent: true,
-      opacity: 0.48,
+      opacity: 0.52,
     });
     const foot = new THREE.MeshStandardMaterial({
       color: '#342014',
@@ -247,9 +253,22 @@ export function PaxMascot({
     };
   }, [geometries, materials, textures]);
 
-  // Sole transform writer: reads GSAP-managed numeric channels and applies
-  // damped frame-rate-independent motion without allocating per frame.
-  useFrame((_, rawDelta) => {
+  // Sole transform writer: reads GSAP-owned numeric channels and applies
+  // damped frame-rate-independent transforms with zero per-frame allocations.
+  useFrame((state, rawDelta) => {
+    if (!firstFrameFiredRef.current) {
+      firstFrameFiredRef.current = true;
+      onFirstFrame?.();
+    }
+
+    // Throttled read-only GPU stats written to canvas dataset for measurement harness.
+    statsFrameRef.current += 1;
+    if (statsFrameRef.current === 10 || statsFrameRef.current % 60 === 0) {
+      const canvas = state.gl.domElement;
+      canvas.dataset.drawCalls = String(state.gl.info.render.calls);
+      canvas.dataset.triangles = String(state.gl.info.render.triangles);
+    }
+
     if (document.hidden) return;
     const dt = Math.min(rawDelta, 0.05);
     const ch = motionRef.current;
@@ -260,37 +279,63 @@ export function PaxMascot({
     const blink = blinkRef.current;
     blink.elapsed += dt;
 
-    // Gentle idle breathing only when motion is enabled
-    const idleFloat = reducedMotion ? 0 : Math.sin(blink.elapsed * 2.15) * 0.025;
-    const idleBreathScale = reducedMotion ? 1 : 1 + Math.sin(blink.elapsed * 2.15) * 0.012;
+    // Gentle restrained breathing while idle (zero motion when reduced-motion active).
+    const idleFloat = reducedMotion ? 0 : Math.sin(blink.elapsed * 1.9) * 0.018;
+    const idleBreathScale = reducedMotion ? 1 : 1 + Math.sin(blink.elapsed * 1.9) * 0.008;
 
-    const totalLift = ch.dropY + ch.hopY + Math.max(0, idleFloat);
-    root.position.y = totalLift;
+    // Scroll progression gently pulls camera back and turns PAX onto the emerging conveyor route.
+    const sp = ch.scrollProgress;
+    const camZ = THREE.MathUtils.lerp(4.35, 6.75, sp);
+    const camY = THREE.MathUtils.lerp(0.72, 1.32, sp);
+    const camX = THREE.MathUtils.lerp(0.36, 0.2, sp);
+    state.camera.position.set(
+      damp(state.camera.position.x, camX, 8, dt),
+      damp(state.camera.position.y, camY, 8, dt),
+      damp(state.camera.position.z, camZ, 8, dt),
+    );
+    state.camera.lookAt(0, -0.08 * sp, 0);
 
-    // Subtle rotation toward pointer + emotion posture (base 3/4 hero angle)
+    const travelHop = reducedMotion ? 0 : Math.abs(Math.sin(sp * Math.PI * 2)) * 0.15 * Math.min(1, sp * 3);
+    const totalLift = ch.dropY + ch.hopY + travelHop + Math.max(0, idleFloat) + sp * 0.03;
+    const scrollShiftX = THREE.MathUtils.lerp(0, 0.05, sp);
+    const scrollShiftZ = THREE.MathUtils.lerp(0, -0.1, sp);
+
+    root.position.set(
+      damp(root.position.x, scrollShiftX, 10, dt),
+      totalLift,
+      damp(root.position.z, scrollShiftZ, 10, dt),
+    );
+
+    // Base 3/4 hero angle turning gracefully rightward toward the conveyor track on scroll.
     const baseYaw = -0.26;
+    const ctaYaw = ch.ctaAttention * -0.16;
+    const scrollTurnYaw = sp * 0.56;
     const targetYaw = reducedMotion
-      ? baseYaw + (emotion === 'curious' ? 0.14 : 0)
-      : baseYaw + ch.pointerX * 0.24;
+      ? baseYaw + scrollTurnYaw + (emotion === 'curious' ? 0.14 : 0)
+      : baseYaw + scrollTurnYaw + ctaYaw + ch.pointerX * 0.22 + ch.reactionYawY;
+
     const targetPitch = reducedMotion
       ? emotion === 'curious'
         ? -0.04
         : 0
-      : -ch.pointerY * 0.14 + ch.reactionPitchX;
+      : -ch.pointerY * 0.12 + ch.reactionPitchX - ch.stageHover * 0.045;
+
     const targetRoll =
       ch.reactionTiltZ +
-      (emotion === 'curious' ? -0.14 : emotion === 'surprised' ? 0.04 : 0) +
-      (reducedMotion ? 0 : -ch.pointerX * 0.045);
+      ch.ctaAttention * 0.08 +
+      (emotion === 'curious' ? -0.13 : emotion === 'surprised' ? 0.04 : 0) +
+      (reducedMotion ? 0 : -ch.pointerX * 0.04 + ch.stageHover * -0.035);
 
-    const k = reducedMotion ? 24 : 10;
+    const k = reducedMotion ? 24 : 11;
     root.rotation.y = damp(root.rotation.y, targetYaw, k, dt);
     root.rotation.x = damp(root.rotation.x, targetPitch, k, dt);
     root.rotation.z = damp(root.rotation.z, targetRoll, k, dt);
 
-    // Volume-preserving squash and stretch anchored at bottom feet pivot
+    // Volume-preserving squash-and-stretch anchored at bottom skid feet pivot.
     const emotionScaleY =
-      emotion === 'surprised' ? 1.08 : emotion === 'curious' ? 1.02 : 1.0;
-    const scaleY = Math.max(0.68, ch.squashY * emotionScaleY * idleBreathScale);
+      emotion === 'surprised' ? 1.07 : emotion === 'curious' ? 1.015 : 1.0;
+    const hoverScale = 1 + ch.stageHover * 0.02 + ch.ctaAttention * 0.015;
+    const scaleY = Math.max(0.7, ch.squashY * emotionScaleY * hoverScale * idleBreathScale);
     const invSqrtY = 1 / Math.sqrt(scaleY);
     body.scale.set(
       damp(body.scale.x, invSqrtY, 20, dt),
@@ -298,11 +343,19 @@ export function PaxMascot({
       damp(body.scale.z, invSqrtY, 20, dt),
     );
 
-    // Flaps open playfully in curious/surprised
+    // Flaps open cleanly during curious/surprised or CTA attention.
     const baseFlapL =
-      emotion === 'surprised' ? 0.34 : emotion === 'curious' ? 0.16 : 0.0;
+      emotion === 'surprised'
+        ? 0.34
+        : emotion === 'curious'
+          ? 0.16
+          : ch.stageHover * 0.07 + ch.ctaAttention * 0.09;
     const baseFlapR =
-      emotion === 'surprised' ? 0.34 : emotion === 'curious' ? 0.02 : 0.0;
+      emotion === 'surprised'
+        ? 0.34
+        : emotion === 'curious'
+          ? 0.02
+          : ch.stageHover * 0.03;
     if (leftFlapRef.current) {
       leftFlapRef.current.rotation.z = damp(
         leftFlapRef.current.rotation.z,
@@ -320,7 +373,7 @@ export function PaxMascot({
       );
     }
 
-    // Natural procedural blink
+    // Occasional natural procedural blink
     let blinkScale = 1;
     if (!reducedMotion && emotion !== 'surprised') {
       if (!blink.closing && blink.elapsed >= blink.nextAt) {
@@ -328,30 +381,34 @@ export function PaxMascot({
         blink.progress = 0;
       }
       if (blink.closing) {
-        blink.progress += dt / 0.145;
+        blink.progress += dt / 0.135;
         if (blink.progress >= 1) {
           blink.closing = false;
-          blink.nextAt = blink.elapsed + 2.6 + ((blink.elapsed * 7.3) % 2.5);
+          blink.nextAt = blink.elapsed + 2.8 + ((blink.elapsed * 5.7) % 2.8);
         } else {
-          blinkScale = 0.1 + Math.abs(Math.cos(blink.progress * Math.PI)) * 0.9;
+          blinkScale = 0.09 + Math.abs(Math.cos(blink.progress * Math.PI)) * 0.91;
         }
       }
     }
 
-    // Eye tracking offset inside recessed face visor
+    // Cursor + CTA + scroll eye tracking inside face plate
     if (eyeSocketGroupRef.current) {
-      const lookX = reducedMotion ? 0 : ch.pointerX * 0.075;
-      const lookY = reducedMotion ? 0 : ch.pointerY * 0.048;
+      const lookX = reducedMotion
+        ? sp * 0.06
+        : ch.pointerX * 0.072 - ch.ctaAttention * 0.055 + sp * 0.08;
+      const lookY = reducedMotion ? 0 : ch.pointerY * 0.044 + ch.ctaAttention * 0.01;
       eyeSocketGroupRef.current.position.x = damp(eyeSocketGroupRef.current.position.x, lookX, 14, dt);
       eyeSocketGroupRef.current.position.y = damp(eyeSocketGroupRef.current.position.y, lookY, 14, dt);
     }
 
     // Emotional eye shapes
     const targetEyeLY =
-      (emotion === 'surprised' ? 1.24 : emotion === 'curious' ? 1.12 : 1.0) * blinkScale;
+      (emotion === 'surprised' ? 1.24 : emotion === 'curious' ? 1.12 : 1.0 + ch.ctaAttention * 0.06) *
+      blinkScale;
     const targetEyeLX = emotion === 'surprised' ? 1.12 : 1.0;
     const targetEyeRY =
-      (emotion === 'surprised' ? 1.24 : emotion === 'curious' ? 0.92 : 1.0) * blinkScale;
+      (emotion === 'surprised' ? 1.24 : emotion === 'curious' ? 0.92 : 1.0 + ch.ctaAttention * 0.06) *
+      blinkScale;
     const targetEyeRX = emotion === 'surprised' ? 1.12 : 1.0;
 
     if (eyeLeftRef.current) {
@@ -371,8 +428,9 @@ export function PaxMascot({
 
     // Expressive eyebrows
     if (browLeftRef.current && browRightRef.current) {
-      const bLY = emotion === 'surprised' ? 0.25 : emotion === 'curious' ? 0.23 : 0.19;
-      const bRY = emotion === 'surprised' ? 0.25 : emotion === 'curious' ? 0.165 : 0.19;
+      const perk = ch.ctaAttention * 0.025 + ch.stageHover * 0.018;
+      const bLY = (emotion === 'surprised' ? 0.25 : emotion === 'curious' ? 0.23 : 0.19) + perk;
+      const bRY = (emotion === 'surprised' ? 0.25 : emotion === 'curious' ? 0.165 : 0.19) + perk;
       const bLZ = emotion === 'surprised' ? 0.18 : emotion === 'curious' ? 0.22 : 0.03;
       const bRZ = emotion === 'surprised' ? -0.18 : emotion === 'curious' ? -0.04 : -0.03;
       browLeftRef.current.position.y = damp(browLeftRef.current.position.y, bLY, 14, dt);
@@ -381,37 +439,39 @@ export function PaxMascot({
       browRightRef.current.rotation.z = damp(browRightRef.current.rotation.z, bRZ, 14, dt);
     }
 
-    // Mouth switches cleanly between relaxed smile and surprised "O"
     if (mouthIdleRef.current && mouthSurprisedRef.current) {
       const isSurprised = emotion === 'surprised';
       mouthIdleRef.current.visible = !isSurprised;
       mouthSurprisedRef.current.visible = isSurprised;
     }
 
-    // Subtle hanging inspection tag sway
+    // Secondary inspection tag motion (calm lagged sway driven by pointer/reaction/scroll)
     if (tagRef.current) {
       const swayTarget = reducedMotion
-        ? 0.05
-        : ch.tagSwing + Math.sin(blink.elapsed * 2.6) * 0.05 - ch.pointerX * 0.14;
-      tagRef.current.rotation.z = damp(tagRef.current.rotation.z, swayTarget, 8, dt);
+        ? 0.04
+        : ch.tagSwing + Math.sin(blink.elapsed * 2.1) * 0.03 - ch.pointerX * 0.12 - sp * 0.18;
+      tagRef.current.rotation.z = damp(tagRef.current.rotation.z, swayTarget, 7, dt);
     }
 
     // Dynamic height-reactive soft contact shadow
     if (shadowRef.current && shadowMatRef.current) {
-      const heightFactor = THREE.MathUtils.clamp(totalLift / 3.0, 0, 1);
-      const s = 1.0 + heightFactor * 0.38;
+      const heightFactor = THREE.MathUtils.clamp(totalLift / 2.7, 0, 1);
+      const s = 1.0 + heightFactor * 0.36;
+      shadowRef.current.position.x = root.position.x;
       shadowRef.current.scale.set(s, s, 1);
-      shadowMatRef.current.opacity = THREE.MathUtils.lerp(0.88, 0.24, heightFactor);
+      shadowMatRef.current.opacity = THREE.MathUtils.lerp(0.88, 0.22, heightFactor) * (1 - sp * 0.45);
     }
   });
 
   const handlePointerOver = (e: ThreeEvent<PointerEvent>) => {
     e.stopPropagation();
     document.body.style.cursor = 'pointer';
+    onStageHoverChange(true);
   };
 
   const handlePointerOut = () => {
     document.body.style.cursor = '';
+    onStageHoverChange(false);
   };
 
   const handleClick = (e: ThreeEvent<MouseEvent>) => {
@@ -421,7 +481,6 @@ export function PaxMascot({
 
   return (
     <group position={[0, -0.78, 0]}>
-      {/* Height-reactive soft studio contact shadow */}
       <mesh
         ref={shadowRef}
         geometry={geometries.shadowPlane}
@@ -438,7 +497,6 @@ export function PaxMascot({
         />
       </mesh>
 
-      {/* PAX root group (position/rotation owned exclusively by useFrame) */}
       <group
         ref={rootRef}
         rotation={[0, -0.26, 0]}
@@ -447,9 +505,7 @@ export function PaxMascot({
         onClick={handleClick}
         name="pax-mascot"
       >
-        {/* Bottom-pivoted squash/stretch group */}
         <group ref={bodyScaleRef}>
-          {/* 4 tactile corner skid feet */}
           {[
             [-0.56, 0.04, 0.48],
             [0.56, 0.04, 0.48],
@@ -464,7 +520,6 @@ export function PaxMascot({
             />
           ))}
 
-          {/* Main rounded corrugated parcel body */}
           <mesh
             geometry={geometries.body}
             material={materials.cardboard}
@@ -473,7 +528,6 @@ export function PaxMascot({
             receiveShadow
           />
 
-          {/* Top dark seam recess revealed subtly when flaps lift */}
           <mesh
             geometry={geometries.cavityPlane}
             material={materials.cavity}
@@ -481,14 +535,12 @@ export function PaxMascot({
             position={[0, BODY_CENTER_Y + BODY_H / 2 - 0.006, 0]}
           />
 
-          {/* Center seam strip */}
           <mesh
             geometry={geometries.seamStrip}
             material={materials.cardboardDark}
             position={[0, BODY_CENTER_Y + BODY_H / 2 + 0.005, 0]}
           />
 
-          {/* Articulated left top cardboard flap */}
           <group
             ref={leftFlapRef}
             position={[-BODY_W * 0.47, BODY_CENTER_Y + BODY_H / 2 - 0.022, 0]}
@@ -501,7 +553,6 @@ export function PaxMascot({
             />
           </group>
 
-          {/* Articulated right top cardboard flap */}
           <group
             ref={rightFlapRef}
             position={[BODY_W * 0.47, BODY_CENTER_Y + BODY_H / 2 - 0.022, 0]}
@@ -514,14 +565,12 @@ export function PaxMascot({
             />
           </group>
 
-          {/* Distinctive kraft-cream packing tape wrapping flush over top, corners, front & back */}
           <mesh
             geometry={geometries.tapeTop}
             material={materials.tape}
             position={[0, BODY_CENTER_Y + BODY_H / 2 + 0.032, 0]}
             castShadow
           />
-          {/* Smooth rounded front/back tape wrap bridges eliminate gap at body bevel */}
           <mesh
             geometry={geometries.tapeCorner}
             material={materials.tape}
@@ -545,7 +594,6 @@ export function PaxMascot({
             position={[0, BODY_CENTER_Y + BODY_H / 2 - 0.14, -(BODY_D / 2 - 0.005)]}
           />
 
-          {/* Small woven CausalChain inspection tag tucked neatly on top-left corner */}
           <group
             ref={tagRef}
             position={[-BODY_W * 0.42, BODY_CENTER_Y + BODY_H / 2 + 0.02, 0.36]}
@@ -564,7 +612,6 @@ export function PaxMascot({
             />
           </group>
 
-          {/* Side die-cut parcel handle recesses */}
           <mesh
             geometry={geometries.sideHandle}
             material={materials.cardboardDark}
@@ -576,7 +623,6 @@ export function PaxMascot({
             position={[-(BODY_W / 2 - 0.002), BODY_CENTER_Y + 0.24, 0]}
           />
 
-          {/* Side logistics stencil stamp (right face) */}
           <mesh
             geometry={geometries.sideStencilPlane}
             material={materials.sideStencil}
@@ -584,7 +630,6 @@ export function PaxMascot({
             rotation={[0, Math.PI / 2, 0]}
           />
 
-          {/* Original shipping label + procedural barcode (front-lower-right corner) */}
           <group
             position={[0.37, BODY_CENTER_Y - 0.35, BODY_D / 2 + 0.003]}
             rotation={[0, 0, -0.045]}
@@ -602,12 +647,15 @@ export function PaxMascot({
             />
           </group>
 
-          {/* Side-panel duplicate barcode mini-label on left face */}
           <group
             position={[-(BODY_W / 2 + 0.003), BODY_CENTER_Y - 0.16, 0.08]}
             rotation={[0, -Math.PI / 2, 0.03]}
           >
-            <mesh geometry={geometries.labelBacking} material={materials.labelPaper} scale={[0.92, 0.92, 1]} />
+            <mesh
+              geometry={geometries.labelBacking}
+              material={materials.labelPaper}
+              scale={[0.92, 0.92, 1]}
+            />
             <mesh
               geometry={geometries.labelPlane}
               material={materials.labelArt}
@@ -616,11 +664,9 @@ export function PaxMascot({
             />
           </group>
 
-          {/* Expressive cream-matte face plate framing dark digital eyes */}
           <group position={[0, BODY_CENTER_Y + 0.18, BODY_D / 2 - 0.002]}>
             <mesh geometry={geometries.facePlate} material={materials.faceInset} />
 
-            {/* Subtle warm blush cheeks */}
             <mesh
               geometry={geometries.cheek}
               material={materials.cheek}
@@ -632,9 +678,7 @@ export function PaxMascot({
               position={[0.36, -0.1, 0.025]}
             />
 
-            {/* Pointer-tracking eyes + studio catchlights + brows */}
             <group ref={eyeSocketGroupRef} position={[0, 0.01, 0.026]}>
-              {/* Left eye */}
               <group ref={eyeLeftRef} position={[-0.24, 0, 0]}>
                 <mesh geometry={geometries.eyeCapsule} material={materials.eyeDark} />
                 <mesh
@@ -649,7 +693,6 @@ export function PaxMascot({
                 />
               </group>
 
-              {/* Right eye */}
               <group ref={eyeRightRef} position={[0.24, 0, 0]}>
                 <mesh geometry={geometries.eyeCapsule} material={materials.eyeDark} />
                 <mesh
@@ -664,7 +707,6 @@ export function PaxMascot({
                 />
               </group>
 
-              {/* Sculpted eyebrows */}
               <mesh
                 ref={browLeftRef}
                 geometry={geometries.brow}
@@ -679,7 +721,6 @@ export function PaxMascot({
               />
             </group>
 
-            {/* Mouth states */}
             <mesh
               ref={mouthIdleRef}
               geometry={geometries.mouthSmile}

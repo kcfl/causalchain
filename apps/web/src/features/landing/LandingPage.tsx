@@ -1,6 +1,9 @@
 import '@fontsource/bricolage-grotesque/latin-700.css';
 import '@fontsource/bricolage-grotesque/latin-800.css';
 
+import { useGSAP } from '@gsap/react';
+import gsap from 'gsap';
+import { ScrollTrigger } from 'gsap/ScrollTrigger';
 import { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router';
 import { CausalMark } from '../../app/CausalMark';
@@ -11,27 +14,38 @@ import { PaxFallbackSvg } from './pax/PaxFallbackSvg';
 import type { PaxEmotion } from './pax/paxTypes';
 import styles from './LandingPage.module.css';
 
+gsap.registerPlugin(useGSAP, ScrollTrigger);
+
 const SceneCanvas = lazy(() =>
   import('./SceneCanvas').then((mod) => ({ default: mod.SceneCanvas })),
 );
 
-const EMOTION_LABELS: { id: PaxEmotion; label: string }[] = [
-  { id: 'idle', label: 'Idle' },
-  { id: 'curious', label: 'Curious' },
-  { id: 'surprised', label: 'Surprised' },
-];
-
 export function LandingPage() {
   const reducedMotion = useReducedMotion();
   const [webglAvailable, setWebglAvailable] = useState<boolean>(() => detectWebGLSupport());
+  const [webglReady, setWebglReady] = useState(false);
   const [emotion, setEmotion] = useState<PaxEmotion>('idle');
-  const [announcement, setAnnouncement] = useState<string>('');
+  const [reactionNonce, setReactionNonce] = useState(0);
+  const [ctaHovered, setCtaHovered] = useState(false);
+  const [stageHovered, setStageHovered] = useState(false);
+  const [announcement, setAnnouncement] = useState('');
+
+  const pageRef = useRef<HTMLDivElement>(null);
+  const trackRef = useRef<HTMLElement>(null);
+  const wordmarkRef = useRef<HTMLHeadingElement>(null);
+  const heroCopyRef = useRef<HTMLDivElement>(null);
+  const journeyCopyRef = useRef<HTMLDivElement>(null);
+  const scrollProgressRef = useRef(0);
   const returnTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     document.title = 'CausalChain — Every failure leaves a trail.';
     const metaTheme = document.querySelector('meta[name="theme-color"]');
     metaTheme?.setAttribute('content', '#B8F2D6');
+
+    if (typeof performance !== 'undefined' && performance.mark) {
+      performance.mark('pax-poster-visible');
+    }
 
     return () => {
       if (returnTimerRef.current !== null) {
@@ -40,6 +54,82 @@ export function LandingPage() {
     };
   }, []);
 
+  // Scroll transition prototype: Mint (#B8F2D6) -> Sunshine Yellow (#FFE169) + PAX route reveal.
+  useGSAP(
+    () => {
+      const pageEl = pageRef.current;
+      const trackEl = trackRef.current;
+      if (!pageEl || !trackEl) return;
+
+      if (reducedMotion) {
+        scrollProgressRef.current = 0;
+        pageEl.style.setProperty('--story-bg', '#B8F2D6');
+        return;
+      }
+
+      const mm = gsap.matchMedia();
+      mm.add('(min-width: 821px)', () => {
+        const setBg = gsap.quickSetter(pageEl, '--story-bg');
+        const bgProxy = { t: 0 };
+        const mint = '#B8F2D6';
+        const sun = '#FFE169';
+        const interpolator = gsap.utils.interpolate(mint, sun);
+
+        const tl = gsap.timeline({
+          scrollTrigger: {
+            trigger: trackEl,
+            start: 'top top',
+            end: 'bottom bottom',
+            scrub: 0.55,
+            onUpdate: (self) => {
+              scrollProgressRef.current = self.progress;
+              pageEl.dataset.scrollProgress = self.progress.toFixed(3);
+            },
+          },
+        });
+
+        tl.to(
+          bgProxy,
+          {
+            t: 1,
+            ease: 'none',
+            onUpdate: () => {
+              setBg(interpolator(bgProxy.t));
+            },
+          },
+          0,
+        );
+
+        if (wordmarkRef.current) {
+          tl.to(
+            wordmarkRef.current,
+            { y: -22, opacity: 0, duration: 0.28, ease: 'power2.out' },
+            0,
+          );
+        }
+
+        if (heroCopyRef.current) {
+          tl.to(
+            heroCopyRef.current,
+            { y: -42, opacity: 0, pointerEvents: 'none', ease: 'power2.in' },
+            0.08,
+          );
+        }
+
+        if (journeyCopyRef.current) {
+          tl.to(
+            journeyCopyRef.current,
+            { y: 0, opacity: 1, pointerEvents: 'auto', ease: 'power2.out' },
+            0.52,
+          );
+        }
+      });
+
+      return () => mm.revert();
+    },
+    { scope: pageRef, dependencies: [reducedMotion] },
+  );
+
   const clearReturnTimer = useCallback(() => {
     if (returnTimerRef.current !== null) {
       window.clearTimeout(returnTimerRef.current);
@@ -47,40 +137,35 @@ export function LandingPage() {
     }
   }, []);
 
-  const selectEmotion = useCallback(
-    (next: PaxEmotion, autoReturnMs?: number) => {
-      clearReturnTimer();
-      setEmotion(next);
+  const triggerReaction = useCallback(() => {
+    clearReturnTimer();
+    setEmotion((prev) => {
+      const next: PaxEmotion = prev === 'curious' ? 'surprised' : 'curious';
       setAnnouncement(`PAX is now ${next}.`);
-      if (autoReturnMs && next !== 'idle') {
-        returnTimerRef.current = window.setTimeout(() => {
-          setEmotion('idle');
-          setAnnouncement('PAX returned to idle.');
-          returnTimerRef.current = null;
-        }, autoReturnMs);
-      }
-    },
-    [clearReturnTimer],
-  );
+      returnTimerRef.current = window.setTimeout(() => {
+        setEmotion('idle');
+        setAnnouncement('PAX returned to idle.');
+        returnTimerRef.current = null;
+      }, next === 'curious' ? 2300 : 2000);
+      return next;
+    });
+    setReactionNonce((n) => n + 1);
+  }, [clearReturnTimer]);
 
-  // Clicking PAX triggers curious (or surprised if clicked again while curious), then returns to idle.
-  const handlePaxInteract = useCallback(() => {
-    const next: PaxEmotion = emotion === 'curious' ? 'surprised' : 'curious';
-    selectEmotion(next, next === 'curious' ? 2400 : 2100);
-  }, [emotion, selectEmotion]);
+  const handleFirstFrame = useCallback(() => {
+    if (typeof performance !== 'undefined' && performance.mark) {
+      performance.mark('pax-webgl-first-frame');
+    }
+    setWebglReady(true);
+  }, []);
 
   const handleWebGLFallback = useCallback(() => {
     setWebglAvailable(false);
+    setWebglReady(false);
   }, []);
 
-  const fallbackNode = (
-    <div className={styles.fallbackShell} data-testid="pax-fallback">
-      <PaxFallbackSvg emotion={emotion} onInteract={handlePaxInteract} />
-    </div>
-  );
-
   return (
-    <div className={styles.page}>
+    <div ref={pageRef} className={styles.page} data-scroll-progress="0.000">
       <a className="skip-link" href="#main-content">
         Skip to main content
       </a>
@@ -95,114 +180,174 @@ export function LandingPage() {
           <a href="#how-it-works" className={styles.navLink}>
             How it works
           </a>
-          <Link to="/console" className={styles.navCta}>
+          <Link
+            to="/console"
+            className={styles.navCta}
+            onMouseEnter={() => setCtaHovered(true)}
+            onMouseLeave={() => setCtaHovered(false)}
+            onFocus={() => setCtaHovered(true)}
+            onBlur={() => setCtaHovered(false)}
+          >
             Open Live Console
           </Link>
         </nav>
       </header>
 
       <main id="main-content">
-        <section className={styles.hero} aria-labelledby="hero-title">
-          <h1 id="hero-title" className={styles.displayWordmark} translate="no">
-            CAUSALCHAIN
-          </h1>
+        <section
+          ref={trackRef}
+          className={`${styles.storyTrack} ${reducedMotion ? styles.storyTrackReduced : ''}`}
+          aria-labelledby="hero-title"
+        >
+          <div className={styles.stickyStage}>
+            <div className={styles.stageInner}>
+              <h1 ref={wordmarkRef} id="hero-title" className={styles.displayWordmark} translate="no">
+                CAUSALCHAIN
+              </h1>
 
-          <div className={styles.heroBody}>
-            <div className={styles.copyColumn}>
-              <p className={styles.tagline}>Every failure leaves a trail.</p>
-              <p className={styles.supporting}>
-                Trace shipment disruptions back to their source with evidence from across your
-                systems.
-              </p>
+              <div className={styles.heroGrid}>
+                <div ref={heroCopyRef} className={styles.copyColumn}>
+                  <p className={styles.tagline}>Every failure leaves a trail.</p>
+                  <p className={styles.supporting}>
+                    When a shipment update stalls between scanner, queue, worker, and database,
+                    CausalChain traces the disruption to its real source.
+                  </p>
 
-              <div className={styles.actions}>
-                <Link to="/console" className={styles.primaryCta}>
-                  Open Live Console
-                </Link>
-              </div>
-
-              <div className={styles.paxControls} role="group" aria-label="PAX emotional state">
-                <span className={styles.paxLabel}>PAX state</span>
-                {EMOTION_LABELS.map((item) => {
-                  const active = emotion === item.id;
-                  return (
-                    <button
-                      key={item.id}
-                      type="button"
-                      className={`${styles.stateButton} ${active ? styles.stateButtonActive : ''}`}
-                      aria-pressed={active}
-                      onClick={() => selectEmotion(item.id)}
+                  <div className={styles.actions}>
+                    <Link
+                      to="/console"
+                      className={styles.primaryCta}
+                      onMouseEnter={() => setCtaHovered(true)}
+                      onMouseLeave={() => setCtaHovered(false)}
+                      onFocus={() => setCtaHovered(true)}
+                      onBlur={() => setCtaHovered(false)}
                     >
-                      {item.label}
-                    </button>
-                  );
-                })}
+                      Open Live Console
+                    </Link>
+                    <a href="#how-it-works" className={styles.secondaryCta}>
+                      How it works
+                    </a>
+                  </div>
+                </div>
+
+                <div
+                  className={styles.stageColumn}
+                  data-testid="pax-stage"
+                  data-pax-emotion={emotion}
+                  data-webgl-ready={webglReady ? 'true' : 'false'}
+                >
+                  {/* Lightweight SVG poster renders on first paint so PAX is never blank */}
+                  <div
+                    className={`${styles.posterLayer} ${webglAvailable && webglReady ? styles.posterHidden : ''}`}
+                    data-testid={webglAvailable ? 'pax-poster' : 'pax-fallback'}
+                  >
+                    <PaxFallbackSvg
+                      emotion={emotion}
+                      interactive={!webglAvailable}
+                      onInteract={triggerReaction}
+                    />
+                  </div>
+
+                  {webglAvailable && (
+                    <ErrorBoundary fallback={null} onError={handleWebGLFallback}>
+                      <Suspense fallback={null}>
+                        <div
+                          className={`${styles.canvasLayer} ${webglReady ? styles.canvasVisible : ''}`}
+                        >
+                          <SceneCanvas
+                            emotion={emotion}
+                            reactionNonce={reactionNonce}
+                            ctaHovered={ctaHovered}
+                            stageHovered={stageHovered}
+                            reducedMotion={reducedMotion}
+                            scrollProgressRef={scrollProgressRef}
+                            onPaxClick={triggerReaction}
+                            onContextLost={handleWebGLFallback}
+                            onFirstFrame={handleFirstFrame}
+                          />
+                        </div>
+                      </Suspense>
+                      <button
+                        type="button"
+                        className={styles.paxKeyTarget}
+                        onClick={triggerReaction}
+                        onMouseEnter={() => setStageHovered(true)}
+                        onMouseLeave={() => setStageHovered(false)}
+                        onFocus={() => setStageHovered(true)}
+                        onBlur={() => setStageHovered(false)}
+                        aria-label={`Interact with PAX (currently ${emotion})`}
+                      />
+                    </ErrorBoundary>
+                  )}
+                </div>
               </div>
+
+              {!reducedMotion && (
+                <div ref={journeyCopyRef} className={styles.journeyCopy} data-testid="journey-intro">
+                  <span className={styles.illustrativeTag}>Illustrative walkthrough</span>
+                  <h2 className={styles.journeyTitle}>From scan to tracking update.</h2>
+                  <p className={styles.journeyText}>
+                    Every shipment update crosses a scanner, Redis queue, background worker,
+                    PostgreSQL store, and tracking API. This walkthrough illustrates the route;
+                    live service status stays in the Console.
+                  </p>
+                </div>
+              )}
+
               <span className="sr-only" aria-live="polite">
                 {announcement}
               </span>
             </div>
-
-            <div className={styles.stageColumn} data-testid="pax-stage">
-              {webglAvailable ? (
-                <ErrorBoundary fallback={fallbackNode} onError={handleWebGLFallback}>
-                  <Suspense fallback={fallbackNode}>
-                    <div className={styles.canvasShell}>
-                      <SceneCanvas
-                        emotion={emotion}
-                        reducedMotion={reducedMotion}
-                        onPaxClick={handlePaxInteract}
-                        onContextLost={handleWebGLFallback}
-                      />
-                    </div>
-                  </Suspense>
-                </ErrorBoundary>
-              ) : (
-                fallbackNode
-              )}
-              <p className={styles.stageHint}>
-                {webglAvailable
-                  ? reducedMotion
-                    ? 'Reduced motion active · Click PAX to toggle reaction'
-                    : 'Move pointer or click PAX'
-                  : '2D fallback active · Click PAX to react'}
-              </p>
-            </div>
           </div>
         </section>
+
+        {reducedMotion && (
+          <section className={styles.journeyReducedBand} aria-labelledby="journey-reduced-heading">
+            <div className={styles.journeyReducedInner}>
+              <span className={styles.illustrativeTag}>Illustrative walkthrough</span>
+              <h2 id="journey-reduced-heading" className={styles.journeyTitle}>
+                From scan to tracking update.
+              </h2>
+              <p className={styles.journeyText}>
+                Live shipment pipelines connect across scanner, Redis, worker, PostgreSQL, and
+                tracking API. Motion transitions are reduced according to your system preference.
+              </p>
+            </div>
+          </section>
+        )}
 
         <section id="how-it-works" className={styles.howItWorks} aria-labelledby="how-heading">
           <div className={styles.howInner}>
             <div className={styles.howHeader}>
               <h2 id="how-heading" className={styles.howHeading}>
-                Read-only investigation, built for real evidence.
+                Read-only investigation backed by real evidence.
               </h2>
               <p className={styles.howLead}>
-                This opening scene introduces PAX, the procedural prototype mascot. Operational
-                status lives exclusively in the Live Console and never uses simulated telemetry.
+                CausalChain never invents health signals or modifies running infrastructure. Every
+                finding points back to observed logs, telemetry, and dependency state.
               </p>
             </div>
 
             <ol className={styles.steps}>
               <li className={styles.step}>
-                <h3 className={styles.stepTitle}>Observe real signals</h3>
+                <h3 className={styles.stepTitle}>Check live readiness</h3>
                 <p className={styles.stepText}>
-                  Monitor backend readiness, PostgreSQL, and Redis directly from the live API
-                  contract with explicit disconnected states.
+                  Inspect real API, PostgreSQL, and Redis status with explicit stale and
+                  disconnected alerts.
                 </p>
               </li>
               <li className={styles.step}>
                 <h3 className={styles.stepTitle}>Trace the failure path</h3>
                 <p className={styles.stepText}>
-                  Upcoming phases correlate telemetry, service logs, and deployment changes across
-                  the shipment pipeline using read-only tools.
+                  Correlate service logs, latency shifts, and deployment changes across the
+                  shipment pipeline using read-only tools.
                 </p>
               </li>
               <li className={styles.step}>
-                <h3 className={styles.stepTitle}>Keep humans in control</h3>
+                <h3 className={styles.stepTitle}>Approve every change</h3>
                 <p className={styles.stepText}>
-                  Proposed fixes remain separate approval packages. CausalChain never modifies
-                  investigated systems automatically.
+                  Proposed fixes stay out-of-band as reviewable packages until an engineer
+                  explicitly authorizes action.
                 </p>
               </li>
             </ol>
@@ -210,10 +355,12 @@ export function LandingPage() {
         </section>
       </main>
 
-      <footer className={styles.footer}>
-        <span>CausalChain · Opening Scene Prototype (Phase 3A.1)</span>
-        <span>Typography: Bricolage Grotesque &amp; Inter (SIL OFL 1.1)</span>
-      </footer>
+      <div className={styles.footerWrap}>
+        <footer className={styles.footer}>
+          <span>CausalChain — Evidence-backed incident investigation</span>
+          <span>Typography: Bricolage Grotesque &amp; Inter (SIL OFL 1.1)</span>
+        </footer>
+      </div>
     </div>
   );
 }

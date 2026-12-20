@@ -190,7 +190,7 @@ function buildShippingLabelTexture(): THREE.CanvasTexture {
 
   ctx.font = '600 16px monospace';
   ctx.fillStyle = '#2F433A';
-  ctx.fillText('DEMO PARCEL / NO LIVE PII', 32, 162);
+  ctx.fillText('TRACE UNIT · CC-01', 32, 162);
 
   // Horizontal divider
   ctx.strokeStyle = '#18241F';

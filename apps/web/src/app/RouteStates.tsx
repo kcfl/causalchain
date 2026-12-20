@@ -1,4 +1,14 @@
-export function RouteFallback({ surface }: { surface: 'landing' | 'console' }) {
+import { Suspense, lazy } from 'react';
+import { ErrorBoundary } from './ErrorBoundary';
+
+const LazyLandingPage = lazy(() =>
+  import('../features/landing/LandingPage').then((mod) => ({ default: mod.LandingPage })),
+);
+const LazyConsolePage = lazy(() =>
+  import('../features/console/ConsolePage').then((mod) => ({ default: mod.ConsolePage })),
+);
+
+function RouteFallback({ surface }: { surface: 'landing' | 'console' }) {
   const isConsole = surface === 'console';
   return (
     <div
@@ -20,7 +30,7 @@ export function RouteFallback({ surface }: { surface: 'landing' | 'console' }) {
   );
 }
 
-export function RouteError({ surface }: { surface: 'landing' | 'console' }) {
+function RouteError({ surface }: { surface: 'landing' | 'console' }) {
   const isConsole = surface === 'console';
   return (
     <main
@@ -52,9 +62,29 @@ export function RouteError({ surface }: { surface: 'landing' | 'console' }) {
             textDecoration: 'none',
           }}
         >
-          {isConsole ? 'Open landing page' : 'Open Live Console'}
+          {isConsole ? 'Back to overview' : 'Open Live Console'}
         </a>
       </div>
     </main>
+  );
+}
+
+export function LandingRoute() {
+  return (
+    <ErrorBoundary fallback={<RouteError surface="landing" />}>
+      <Suspense fallback={<RouteFallback surface="landing" />}>
+        <LazyLandingPage />
+      </Suspense>
+    </ErrorBoundary>
+  );
+}
+
+export function ConsoleRoute() {
+  return (
+    <ErrorBoundary fallback={<RouteError surface="console" />}>
+      <Suspense fallback={<RouteFallback surface="console" />}>
+        <LazyConsolePage />
+      </Suspense>
+    </ErrorBoundary>
   );
 }

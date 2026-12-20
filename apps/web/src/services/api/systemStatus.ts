@@ -162,8 +162,8 @@ export async function fetchSystemStatus(options?: {
       ok: false,
       kind: timedOut ? 'timeout' : 'unreachable',
       message: timedOut
-        ? 'Timed out waiting for /api/v1/system/status.'
-        : 'Cannot reach the CausalChain backend at the configured proxy target.',
+        ? 'Timed out waiting for the CausalChain API to respond.'
+        : 'Could not reach the CausalChain API.',
       checkedAt: new Date(),
     };
   } finally {
