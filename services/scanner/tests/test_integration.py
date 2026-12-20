@@ -8,10 +8,13 @@ permission, migration, and failure-recovery guarantees against real Postgres.
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
 import os
 import subprocess
 import time
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from uuid import uuid4
 
 import httpx
@@ -98,6 +101,75 @@ def _psql_tcp_auth(
         ]
     )
     return subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=30)
+
+
+def _parse_failure_payload(stderr: str) -> dict[str, object]:
+    lines = [line.strip() for line in stderr.splitlines() if line.strip().startswith("{")]
+    assert lines, f"Expected JSON failure line on stderr, got: {stderr!r}"
+    return json.loads(lines[-1])
+
+
+def _extract_doc_sql(marker_heading: str) -> str:
+    doc_path = Path(__file__).resolve().parents[3] / "docs" / "shipment-ingestion.md"
+    doc = doc_path.read_text(encoding="utf-8")
+    after = doc.split(marker_heading, maxsplit=1)[1]
+    sql_block = after.split("```sql\n", maxsplit=1)[1]
+    return sql_block.split("\n```", maxsplit=1)[0]
+
+
+def _psql_db_script(
+    sql: str,
+    *,
+    dbname: str,
+    user: str = PG_USER,
+    variables: dict[str, str] | None = None,
+) -> subprocess.CompletedProcess[str]:
+    cmd = ["docker", "compose"]
+    if COMPOSE_PROJECT:
+        cmd.extend(["-p", COMPOSE_PROJECT])
+    cmd.extend(
+        [
+            "exec",
+            "-T",
+            "postgres",
+            "psql",
+            "-w",
+            "-v",
+            "ON_ERROR_STOP=1",
+            "-U",
+            user,
+            "-d",
+            dbname,
+            "-tA",
+        ]
+    )
+    if variables:
+        for key, value in variables.items():
+            cmd.extend(["-v", f"{key}={value}"])
+    return subprocess.run(cmd, input=sql, capture_output=True, text=True, check=False, timeout=30)
+
+
+def _container_http_get(container_name: str, url: str) -> tuple[int, str]:
+    script = (
+        "import json, urllib.error, urllib.request\n"
+        f"url = {url!r}\n"
+        "try:\n"
+        "    with urllib.request.urlopen(url, timeout=3) as resp:\n"
+        "        print(json.dumps({'status': resp.status, 'body': resp.read().decode()}))\n"
+        "except urllib.error.HTTPError as exc:\n"
+        "    print(json.dumps({'status': exc.code, 'body': exc.read().decode()}))\n"
+    )
+    res = subprocess.run(
+        ["docker", "exec", container_name, "/app/.venv/bin/python", "-c", script],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=15,
+    )
+    if res.returncode != 0:
+        return 0, res.stderr
+    data = json.loads(res.stdout.strip())
+    return int(data["status"]), str(data["body"])
 
 
 def _role_grants_snapshot(role_name: str, *, dbname: str = PG_DB) -> str:
@@ -564,6 +636,9 @@ def test_ordinary_login_collision_and_atomic_rollback_and_oid_mismatch() -> None
         )
         assert collide_scan.returncode != 0
         assert "migration_failed" in collide_scan.stderr
+        assert _parse_failure_payload(collide_scan.stderr)["reason_code"] == (
+            "MANAGED_ROLE_NAME_MISMATCH"
+        )
         assert "Traceback" not in collide_scan.stderr
         assert (
             _psql_tcp_auth("SELECT 1;", user=unrel_scanner, password=orig_scan_pw).returncode == 0
@@ -617,6 +692,9 @@ def test_ordinary_login_collision_and_atomic_rollback_and_oid_mismatch() -> None
         )
         assert collide_api.returncode != 0
         assert "migration_failed" in collide_api.stderr
+        assert _parse_failure_payload(collide_api.stderr)["reason_code"] == (
+            "MANAGED_ROLE_NAME_MISMATCH"
+        )
         assert "Traceback" not in collide_api.stderr
 
         # Unrelated API-name login untouched
@@ -744,6 +822,9 @@ def test_ordinary_login_collision_and_atomic_rollback_and_oid_mismatch() -> None
         )
         assert mismatch.returncode != 0
         assert "migration_failed" in mismatch.stderr
+        assert _parse_failure_payload(mismatch.stderr)["reason_code"] == (
+            "MANAGED_ROLE_OID_MISMATCH"
+        )
         assert "Traceback" not in mismatch.stderr
         assert (
             _psql_tcp_auth(
@@ -857,6 +938,7 @@ def test_metadata_table_owned_by_unrelated_role_stops_without_mutation(
         )
         assert res.returncode != 0
         assert "migration_failed" in res.stderr
+        assert _parse_failure_payload(res.stderr)["reason_code"] == "METADATA_OWNER_MISMATCH"
         assert "Traceback" not in res.stderr
         assert new_scan_pw not in res.stderr
         assert new_api_pw not in res.stderr
@@ -940,6 +1022,7 @@ def test_role_collision_guards_reject_admin_cross_role_and_privileged_roles() ->
     )
     assert same_admin.returncode != 0
     assert "migration_failed" in same_admin.stderr
+    assert _parse_failure_payload(same_admin.stderr)["reason_code"] == "ROLE_COLLISION"
     assert "Traceback" not in same_admin.stderr
 
     # 2. API_DB_USER == SCANNER_DB_USER (cross-role collision)
@@ -962,11 +1045,17 @@ def test_role_collision_guards_reject_admin_cross_role_and_privileged_roles() ->
     )
     assert cross_role.returncode != 0
     assert "migration_failed" in cross_role.stderr
+    assert _parse_failure_payload(cross_role.stderr)["reason_code"] == "ROLE_COLLISION"
     assert "Traceback" not in cross_role.stderr
 
-    # 3. Pre-existing unrelated privileged role must never be downgraded
-    priv_role = f"priv_collision_{uuid4().hex[:6]}"
+    # 3. Pre-existing unrelated privileged role must never be downgraded or reported
+    #    as a recoverable legacy login (test against a fresh DB with empty managed_db_roles).
+    priv_suffix = uuid4().hex[:6]
+    priv_db = f"priv_db_{priv_suffix}"
+    priv_role = f"priv_collision_{priv_suffix}"
+    priv_api = f"priv_api_{priv_suffix}"
     try:
+        assert _psql_exec(f"CREATE DATABASE {priv_db};").returncode == 0
         assert (
             _psql_exec(
                 f"CREATE ROLE {priv_role} LOGIN SUPERUSER PASSWORD 'tmp_test_pw';"
@@ -982,7 +1071,11 @@ def test_role_collision_guards_reject_admin_cross_role_and_privileged_roles() ->
                 "run",
                 "--rm",
                 "-e",
+                f"MIGRATION_POSTGRES_DB={priv_db}",
+                "-e",
                 f"SCANNER_DB_USER={priv_role}",
+                "-e",
+                f"API_DB_USER={priv_api}",
                 "scanner-migrate",
             ],
             capture_output=True,
@@ -992,13 +1085,18 @@ def test_role_collision_guards_reject_admin_cross_role_and_privileged_roles() ->
         )
         assert collide_priv.returncode != 0
         assert "migration_failed" in collide_priv.stderr
+        assert _parse_failure_payload(collide_priv.stderr)["reason_code"] == (
+            "PRIVILEGED_ROLE_REFUSED"
+        )
         assert "Traceback" not in collide_priv.stderr
         still_super = _psql_exec(
             f"SELECT rolsuper FROM pg_roles WHERE rolname = '{priv_role}';"
         ).stdout.strip()
         assert still_super == "t"
     finally:
+        _psql_exec(f"DROP DATABASE IF EXISTS {priv_db} WITH (FORCE);")
         _psql_exec(f"DROP ROLE IF EXISTS {priv_role};")
+        _psql_exec(f"DROP ROLE IF EXISTS {priv_api};")
 
 
 def test_http_rollback_leaves_no_orphan_shipment_event_or_outbox() -> None:
@@ -1122,3 +1220,393 @@ def test_events_survive_scanner_and_postgres_container_restart() -> None:
         resp = client.get(f"{SCANNER_URL}/api/v1/shipments/{tid}/events", timeout=5.0)
         assert resp.status_code == 200
         assert resp.json()["total"] == 1
+
+
+def test_legacy_upgrade_without_managed_db_roles_preserves_data_and_recovers() -> None:
+    if not COMPOSE_PROJECT:
+        pytest.skip("Requires SCANNER_TEST_COMPOSE_PROJECT")
+
+    suffix = uuid4().hex[:6]
+    tmp_db = f"legacy_upg_{suffix}"
+    leg_scan = f"leg_scan_{suffix}"
+    leg_api = f"leg_api_{suffix}"
+    old_scan_pw = f"old_scan_{uuid4().hex[:8]}"
+    new_scan_pw = f"new_scan_{uuid4().hex[:8]}"
+    old_api_pw = f"old_api_{uuid4().hex[:8]}"
+    new_api_pw = f"new_api_{uuid4().hex[:8]}"
+    scan_svc = f"{COMPOSE_PROJECT}-legacy-scan-{suffix}"
+    api_svc = f"{COMPOSE_PROJECT}-legacy-api-{suffix}"
+    legacy_tid = _tracking_id("CC-LEG")
+    legacy_sid = str(uuid4())
+    legacy_eid = str(uuid4())
+    legacy_oid = str(uuid4())
+
+    mig_path = Path(__file__).resolve().parents[1] / "migrations" / "0001_shipment_ingestion.sql"
+    mig_sql = mig_path.read_text(encoding="utf-8")
+    mig_checksum = hashlib.sha256(mig_sql.encode("utf-8")).hexdigest()
+
+    verify_sql = _extract_doc_sql(
+        "#### 2. Verify metadata tables, logins, grants, and shipment data"
+    )
+    register_sql = _extract_doc_sql("#### 3. Register both verified roles in one transaction")
+
+    try:
+        # Set up legacy state: schema_migrations + 0001 schema + legitimate logins + existing
+        # shipment data, but NO public.managed_db_roles table.
+        assert _psql_exec(f"CREATE DATABASE {tmp_db};").returncode == 0
+        roles_sql = (
+            f"CREATE ROLE {leg_scan} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE "
+            f"NOINHERIT NOREPLICATION PASSWORD '{old_scan_pw}'; "
+            f"CREATE ROLE {leg_api} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE "
+            f"NOINHERIT NOREPLICATION PASSWORD '{old_api_pw}';"
+        )
+        assert _psql_exec(roles_sql).returncode == 0
+        assert _psql_db_script(mig_sql, dbname=tmp_db).returncode == 0
+        legacy_meta_sql = (
+            "CREATE TABLE public.schema_migrations ("
+            "version TEXT PRIMARY KEY, checksum TEXT NOT NULL, "
+            "applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()); "
+            "REVOKE ALL ON TABLE public.schema_migrations FROM PUBLIC; "
+            f"INSERT INTO public.schema_migrations (version, checksum) "
+            f"VALUES ('0001_shipment_ingestion.sql', '{mig_checksum}'); "
+            f"GRANT CONNECT ON DATABASE {tmp_db} TO {leg_scan}, {leg_api}; "
+            f"GRANT USAGE ON SCHEMA public TO {leg_scan}, {leg_api}; "
+            f"REVOKE CREATE ON SCHEMA public FROM {leg_scan}, {leg_api}; "
+            f"GRANT SELECT, INSERT ON TABLE shipments, shipment_events, shipment_outbox "
+            f"TO {leg_scan}; "
+            f"GRANT SELECT ON TABLE shipments, shipment_events, shipment_outbox TO {leg_api};"
+        )
+        assert _psql_db(legacy_meta_sql, dbname=tmp_db).returncode == 0
+        seed_sql = (
+            "BEGIN; "
+            "INSERT INTO shipments (id, tracking_id, origin_facility, destination_facility, "
+            "idempotency_key, request_hash, schema_version, created_at, metadata) "
+            f"VALUES ('{legacy_sid}', '{legacy_tid}', 'DEL', 'MAA', 'leg-k-{suffix}', "
+            "'leg-h', 1, NOW(), '{}'::jsonb); "
+            "INSERT INTO shipment_events (id, shipment_id, sequence, event_type, facility_id, "
+            "occurred_at, ingested_at, correlation_id, idempotency_key, request_hash, "
+            "schema_version) "
+            f"VALUES ('{legacy_eid}', '{legacy_sid}', 1, 'SHIPMENT_CREATED', 'DEL', "
+            f"NOW(), NOW(), '{uuid4()}', 'leg-k-{suffix}', 'leg-h', 1); "
+            "INSERT INTO shipment_outbox (id, event_id, status, created_at, published_at, "
+            "attempt_count) "
+            f"VALUES ('{legacy_oid}', '{legacy_eid}', 'PENDING', NOW(), NULL, 0); "
+            "COMMIT;"
+        )
+        assert _psql_db_script(seed_sql, dbname=tmp_db, user=leg_scan).returncode == 0
+        assert (
+            _psql_db(
+                "SELECT to_regclass('public.managed_db_roles') IS NULL;",
+                dbname=tmp_db,
+            ).stdout.strip()
+            == "t"
+        )
+
+        scan_grants_before = _role_grants_snapshot(leg_scan, dbname=tmp_db)
+        api_grants_before = _role_grants_snapshot(leg_api, dbname=tmp_db)
+
+        # Step 1: First migrator run creates metadata tables, stops cleanly with
+        # ROLE_VERIFICATION_REQUIRED, and preserves both credentials and shipment data.
+        first = subprocess.run(
+            [
+                "docker",
+                "compose",
+                "-p",
+                COMPOSE_PROJECT,
+                "run",
+                "--rm",
+                "-e",
+                f"MIGRATION_POSTGRES_DB={tmp_db}",
+                "-e",
+                f"SCANNER_DB_USER={leg_scan}",
+                "-e",
+                f"SCANNER_DB_PASSWORD={new_scan_pw}",
+                "-e",
+                f"API_DB_USER={leg_api}",
+                "-e",
+                f"API_DB_PASSWORD={new_api_pw}",
+                "scanner-migrate",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=60,
+        )
+        assert first.returncode != 0
+        first_err = _parse_failure_payload(first.stderr)
+        assert first_err["event"] == "migration_failed"
+        assert first_err["error_type"] == "MigrationError"
+        assert first_err["reason_code"] == "ROLE_VERIFICATION_REQUIRED"
+        combined_first = f"{first.stdout}\n{first.stderr}"
+        assert "Traceback" not in combined_first
+        for secret in (old_scan_pw, new_scan_pw, old_api_pw, new_api_pw):
+            assert secret not in combined_first
+
+        meta_state = _psql_db(
+            "SELECT pg_get_userbyid(c.relowner) || ':' || c.relkind::text "
+            "FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
+            "WHERE n.nspname = 'public' AND c.relname = 'managed_db_roles';",
+            dbname=tmp_db,
+        )
+        assert meta_state.returncode == 0
+        assert meta_state.stdout.strip() == f"{PG_USER}:r"
+        assert (
+            _psql_db("SELECT count(*) FROM public.managed_db_roles;", dbname=tmp_db).stdout.strip()
+            == "0"
+        )
+        assert (
+            _psql_db(
+                "SELECT count(*) FROM public.managed_db_roles;", dbname=tmp_db, user=leg_scan
+            ).returncode
+            != 0
+        )
+        assert (
+            _psql_db(
+                "SELECT count(*) FROM public.managed_db_roles;", dbname=tmp_db, user=leg_api
+            ).returncode
+            != 0
+        )
+
+        # Both legacy credentials and grants preserved untouched.
+        assert (
+            _psql_tcp_auth(
+                "SELECT 1;", user=leg_scan, password=old_scan_pw, dbname=tmp_db
+            ).returncode
+            == 0
+        )
+        assert (
+            _psql_tcp_auth(
+                "SELECT 1;", user=leg_scan, password=new_scan_pw, dbname=tmp_db
+            ).returncode
+            != 0
+        )
+        assert (
+            _psql_tcp_auth("SELECT 1;", user=leg_api, password=old_api_pw, dbname=tmp_db).returncode
+            == 0
+        )
+        assert (
+            _psql_tcp_auth("SELECT 1;", user=leg_api, password=new_api_pw, dbname=tmp_db).returncode
+            != 0
+        )
+        assert _role_grants_snapshot(leg_scan, dbname=tmp_db) == scan_grants_before
+        assert _role_grants_snapshot(leg_api, dbname=tmp_db) == api_grants_before
+
+        # Step 2: Run the exact documented verification queries as MIGRATION_POSTGRES_USER.
+        verified = _psql_db_script(
+            verify_sql,
+            dbname=tmp_db,
+            user=PG_USER,
+            variables={"scanner_user": leg_scan, "api_user": leg_api},
+        )
+        assert verified.returncode == 0, verified.stderr
+        assert leg_scan in verified.stdout
+        assert leg_api in verified.stdout
+        assert "shipments|1" in verified.stdout
+        assert "shipment_events|1" in verified.stdout
+        assert "shipment_outbox|1" in verified.stdout
+
+        scanner_oid = _psql_db(
+            f"SELECT oid FROM pg_roles WHERE rolname = '{leg_scan}';",
+            dbname=tmp_db,
+        ).stdout.strip()
+        api_oid = _psql_db(
+            f"SELECT oid FROM pg_roles WHERE rolname = '{leg_api}';",
+            dbname=tmp_db,
+        ).stdout.strip()
+        assert scanner_oid.isdigit() and api_oid.isdigit()
+
+        # Step 3a: Registration refuses atomically without explicit confirmation for both logins.
+        unconfirmed = _psql_db_script(
+            register_sql,
+            dbname=tmp_db,
+            user=PG_USER,
+            variables={
+                "scanner_user": leg_scan,
+                "scanner_oid": scanner_oid,
+                "api_user": leg_api,
+                "api_oid": api_oid,
+                "confirm_scanner": "NO",
+                "confirm_api": "CONFIRMED",
+            },
+        )
+        assert unconfirmed.returncode != 0
+        assert (
+            _psql_db("SELECT count(*) FROM public.managed_db_roles;", dbname=tmp_db).stdout.strip()
+            == "0"
+        )
+
+        # Step 3b: Explicit confirmation records both roles in one transaction.
+        registered = _psql_db_script(
+            register_sql,
+            dbname=tmp_db,
+            user=PG_USER,
+            variables={
+                "scanner_user": leg_scan,
+                "scanner_oid": scanner_oid,
+                "api_user": leg_api,
+                "api_oid": api_oid,
+                "confirm_scanner": "CONFIRMED",
+                "confirm_api": "CONFIRMED",
+            },
+        )
+        assert registered.returncode == 0, registered.stderr
+        recorded = (
+            _psql_db(
+                "SELECT purpose || ':' || role_name || ':' || role_oid::text "
+                "FROM public.managed_db_roles ORDER BY purpose;",
+                dbname=tmp_db,
+            )
+            .stdout.strip()
+            .splitlines()
+        )
+        assert recorded == [
+            f"investigation_api:{leg_api}:{api_oid}",
+            f"scanner:{leg_scan}:{scanner_oid}",
+        ]
+
+        # Step 4: Rerun scanner-migrate succeeds, shipment data survives, and both services
+        # report ready against the upgraded database.
+        rerun = subprocess.run(
+            [
+                "docker",
+                "compose",
+                "-p",
+                COMPOSE_PROJECT,
+                "run",
+                "--rm",
+                "-e",
+                f"MIGRATION_POSTGRES_DB={tmp_db}",
+                "-e",
+                f"SCANNER_DB_USER={leg_scan}",
+                "-e",
+                f"SCANNER_DB_PASSWORD={new_scan_pw}",
+                "-e",
+                f"API_DB_USER={leg_api}",
+                "-e",
+                f"API_DB_PASSWORD={new_api_pw}",
+                "scanner-migrate",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=60,
+        )
+        assert rerun.returncode == 0, rerun.stderr
+        assert "migrations_complete" in rerun.stdout
+        assert (
+            _psql_tcp_auth(
+                "SELECT 1;", user=leg_scan, password=new_scan_pw, dbname=tmp_db
+            ).returncode
+            == 0
+        )
+        assert (
+            _psql_tcp_auth("SELECT 1;", user=leg_api, password=new_api_pw, dbname=tmp_db).returncode
+            == 0
+        )
+        assert (
+            _psql_db(
+                f"SELECT count(*) FROM shipments WHERE tracking_id = '{legacy_tid}';",
+                dbname=tmp_db,
+            ).stdout.strip()
+            == "1"
+        )
+        assert (
+            _psql_db(
+                f"SELECT count(*) FROM shipment_events WHERE id = '{legacy_eid}';",
+                dbname=tmp_db,
+            ).stdout.strip()
+            == "1"
+        )
+        assert (
+            _psql_db(
+                f"SELECT count(*) FROM shipment_outbox WHERE id = '{legacy_oid}';",
+                dbname=tmp_db,
+            ).stdout.strip()
+            == "1"
+        )
+
+        # Launch disposable scanner and api containers against tmp_db without host port conflicts.
+        assert (
+            subprocess.run(
+                [
+                    "docker",
+                    "compose",
+                    "-p",
+                    COMPOSE_PROJECT,
+                    "run",
+                    "-d",
+                    "--no-deps",
+                    "--name",
+                    scan_svc,
+                    "-e",
+                    f"SCANNER_POSTGRES_DB={tmp_db}",
+                    "-e",
+                    f"SCANNER_POSTGRES_USER={leg_scan}",
+                    "-e",
+                    f"SCANNER_POSTGRES_PASSWORD={new_scan_pw}",
+                    "scanner",
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=30,
+            ).returncode
+            == 0
+        )
+        assert (
+            subprocess.run(
+                [
+                    "docker",
+                    "compose",
+                    "-p",
+                    COMPOSE_PROJECT,
+                    "run",
+                    "-d",
+                    "--no-deps",
+                    "--name",
+                    api_svc,
+                    "-e",
+                    f"CAUSALCHAIN_POSTGRES_DB={tmp_db}",
+                    "-e",
+                    f"CAUSALCHAIN_POSTGRES_USER={leg_api}",
+                    "-e",
+                    f"CAUSALCHAIN_POSTGRES_PASSWORD={new_api_pw}",
+                    "api",
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=30,
+            ).returncode
+            == 0
+        )
+
+        deadline = time.monotonic() + 30
+        scan_ready = False
+        api_ready = False
+        while time.monotonic() < deadline and not (scan_ready and api_ready):
+            if not scan_ready:
+                code, _ = _container_http_get(scan_svc, "http://127.0.0.1:8001/health/ready")
+                scan_ready = code == 200
+            if not api_ready:
+                code, _ = _container_http_get(api_svc, "http://127.0.0.1:8000/health/ready")
+                api_ready = code == 200
+            if not (scan_ready and api_ready):
+                time.sleep(0.5)
+
+        assert scan_ready, "Scanner did not become ready against upgraded legacy DB"
+        assert api_ready, "Investigation API did not become ready against upgraded legacy DB"
+
+        evt_code, evt_body = _container_http_get(
+            scan_svc,
+            f"http://127.0.0.1:8001/api/v1/shipments/{legacy_tid}/events",
+        )
+        assert evt_code == 200, evt_body
+        evt_json = json.loads(evt_body)
+        assert evt_json["total"] == 1
+        assert evt_json["events"][0]["id"] == legacy_eid
+    finally:
+        subprocess.run(["docker", "rm", "-f", scan_svc, api_svc], capture_output=True, check=False)
+        _psql_exec(f"DROP DATABASE IF EXISTS {tmp_db} WITH (FORCE);")
+        _psql_exec(f"DROP ROLE IF EXISTS {leg_scan};")
+        _psql_exec(f"DROP ROLE IF EXISTS {leg_api};")

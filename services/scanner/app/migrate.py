@@ -24,6 +24,14 @@ _METADATA_TABLES = ("schema_migrations", "managed_db_roles")
 RolePurpose = Literal["scanner", "investigation_api"]
 
 
+class MigrationError(RuntimeError):
+    """Sanitized migration error carrying a stable, credential-free reason code."""
+
+    def __init__(self, reason_code: str, message: str) -> None:
+        super().__init__(message)
+        self.reason_code = reason_code
+
+
 def _log(event: str, **extra: object) -> None:
     payload = {
         "timestamp": datetime.now(UTC).isoformat(),
@@ -38,7 +46,9 @@ def _log(event: str, **extra: object) -> None:
 def _require_env(name: str) -> str:
     value = os.getenv(name, "").strip()
     if not value:
-        raise RuntimeError(f"Missing required environment variable: {name}")
+        raise MigrationError(
+            "MISSING_REQUIRED_ENV", f"Missing required environment variable: {name}"
+        )
     return value
 
 
@@ -66,8 +76,9 @@ async def _verify_metadata_table(
     unqualified_oid = await conn.fetchval("SELECT to_regclass($1)::oid", table_name)
     qualified_oid = await conn.fetchval("SELECT to_regclass($1)::oid", qualified)
     if unqualified_oid is not None and unqualified_oid != qualified_oid:
-        raise RuntimeError(
-            f"Metadata object {table_name} resolves outside schema {_METADATA_SCHEMA}"
+        raise MigrationError(
+            "METADATA_SCHEMA_MISMATCH",
+            f"Metadata object {table_name} resolves outside schema {_METADATA_SCHEMA}",
         )
 
     row = await conn.fetchrow(
@@ -84,9 +95,15 @@ async def _verify_metadata_table(
         return False
 
     if row["relkind"] != "r":
-        raise RuntimeError(f"Metadata object {qualified} must be an ordinary table")
+        raise MigrationError(
+            "METADATA_NOT_TABLE",
+            f"Metadata object {qualified} must be an ordinary table",
+        )
     if int(row["relowner"]) != expected_owner_oid:
-        raise RuntimeError(f"Metadata table {qualified} is not owned by the expected migrator")
+        raise MigrationError(
+            "METADATA_OWNER_MISMATCH",
+            f"Metadata table {qualified} is not owned by the expected migrator",
+        )
     return True
 
 
@@ -149,7 +166,10 @@ async def apply_migrations(
     for version, sql_text, checksum in migration_files:
         if version in existing:
             if existing[version] != checksum:
-                raise RuntimeError(f"Checksum mismatch for already-applied migration: {version}")
+                raise MigrationError(
+                    "MIGRATION_CHECKSUM_MISMATCH",
+                    f"Checksum mismatch for already-applied migration: {version}",
+                )
             continue
 
         async with conn.transaction():
@@ -179,15 +199,18 @@ async def _ensure_safe_managed_role(
     Returns False only on a fresh install where neither the role nor record exists.
     """
     if not _ROLE_NAME_RE.match(role_name):
-        raise RuntimeError(f"Invalid {env_label} role name")
+        raise MigrationError("INVALID_ROLE_NAME", f"Invalid {env_label} role name")
     if role_name.startswith("pg_"):
-        raise RuntimeError(f"{env_label} cannot use reserved pg_* role prefix")
+        raise MigrationError(
+            "RESERVED_ROLE_PREFIX",
+            f"{env_label} cannot use reserved pg_* role prefix",
+        )
 
     current_user = await conn.fetchval("SELECT current_user")
     session_user = await conn.fetchval("SELECT session_user")
     blocked = {name for name in (*forbidden_names, current_user, session_user) if name}
     if role_name in blocked:
-        raise RuntimeError(f"Role collision detected for {env_label}")
+        raise MigrationError("ROLE_COLLISION", f"Role collision detected for {env_label}")
 
     role_row = await conn.fetchrow(
         """
@@ -208,39 +231,52 @@ async def _ensure_safe_managed_role(
 
     if role_row is None:
         if by_purpose is not None or by_name is not None:
-            raise RuntimeError(
+            raise MigrationError(
+                "MANAGED_ROLE_MISSING",
                 f"Managed role record exists for {env_label} but role is absent; "
-                "explicit administrator verification is required"
+                "explicit administrator verification is required",
             )
         return False
 
-    # Existing role: require exact (purpose, role_name, role_oid) ownership match.
-    if (
-        by_purpose is None
-        or by_purpose["role_name"] != role_name
-        or int(by_purpose["role_oid"]) != int(role_row["oid"])
-    ):
-        raise RuntimeError(
-            f"Existing role for {env_label} does not match migrator ownership record; "
-            "explicit administrator verification is required before adoption"
-        )
+    # Existing role: check recorded ownership mismatches before general safety checks
+    # so dropped/recreated or reassigned roles never appear as unrecorded legacy logins.
+    if by_purpose is not None:
+        if by_purpose["role_name"] != role_name:
+            raise MigrationError(
+                "MANAGED_ROLE_NAME_MISMATCH",
+                f"Recorded role name for {env_label} does not match configured role name",
+            )
+        if int(by_purpose["role_oid"]) != int(role_row["oid"]):
+            raise MigrationError(
+                "MANAGED_ROLE_OID_MISMATCH",
+                f"Existing role OID for {env_label} does not match migrator ownership record",
+            )
     if by_name is not None and (
         by_name["purpose"] != purpose or int(by_name["role_oid"]) != int(role_row["oid"])
     ):
-        raise RuntimeError(f"Role ownership conflict detected for {env_label}")
+        raise MigrationError(
+            "MANAGED_ROLE_OWNERSHIP_CONFLICT",
+            f"Role ownership conflict detected for {env_label}",
+        )
 
     if any(
         bool(role_row[flag])
         for flag in ("rolsuper", "rolcreatedb", "rolcreaterole", "rolbypassrls", "rolreplication")
     ):
-        raise RuntimeError(f"Refusing to alter existing privileged role for {env_label}")
+        raise MigrationError(
+            "PRIVILEGED_ROLE_REFUSED",
+            f"Refusing to alter existing privileged role for {env_label}",
+        )
 
     owns_db = await conn.fetchval(
         "SELECT 1 FROM pg_database WHERE datname = current_database() AND datdba = $1",
         role_row["oid"],
     )
     if owns_db:
-        raise RuntimeError(f"Refusing to alter database-owning role for {env_label}")
+        raise MigrationError(
+            "DATABASE_OWNER_ROLE_REFUSED",
+            f"Refusing to alter database-owning role for {env_label}",
+        )
 
     owns_objects = await conn.fetchval(
         """
@@ -253,14 +289,27 @@ async def _ensure_safe_managed_role(
         role_row["oid"],
     )
     if owns_objects:
-        raise RuntimeError(f"Refusing to alter object-owning role for {env_label}")
+        raise MigrationError(
+            "OBJECT_OWNER_ROLE_REFUSED",
+            f"Refusing to alter object-owning role for {env_label}",
+        )
 
     has_memberships = await conn.fetchval(
         "SELECT 1 FROM pg_auth_members WHERE member = $1 LIMIT 1",
         role_row["oid"],
     )
     if has_memberships:
-        raise RuntimeError(f"Refusing to alter role with inherited memberships for {env_label}")
+        raise MigrationError(
+            "ROLE_MEMBERSHIP_REFUSED",
+            f"Refusing to alter role with inherited memberships for {env_label}",
+        )
+
+    if by_purpose is None:
+        raise MigrationError(
+            "ROLE_VERIFICATION_REQUIRED",
+            f"Existing role for {env_label} has no migrator ownership record; "
+            "explicit administrator verification is required before adoption",
+        )
 
     return True
 
@@ -358,13 +407,14 @@ async def provision_managed_roles(
     failure on the second role rolls back any change made to the first role.
     """
     if len({migration_user, scanner_user, api_user}) != 3:
-        raise RuntimeError(
-            "MIGRATION_POSTGRES_USER, SCANNER_DB_USER, and API_DB_USER must all be distinct"
+        raise MigrationError(
+            "ROLE_COLLISION",
+            "MIGRATION_POSTGRES_USER, SCANNER_DB_USER, and API_DB_USER must all be distinct",
         )
     if not scanner_password:
-        raise RuntimeError("SCANNER_DB_PASSWORD must not be empty")
+        raise MigrationError("EMPTY_ROLE_PASSWORD", "SCANNER_DB_PASSWORD must not be empty")
     if not api_password:
-        raise RuntimeError("API_DB_PASSWORD must not be empty")
+        raise MigrationError("EMPTY_ROLE_PASSWORD", "API_DB_PASSWORD must not be empty")
 
     specs: list[tuple[RolePurpose, str, str, str, bool, set[str]]] = [
         (
@@ -466,19 +516,16 @@ def main() -> None:
     try:
         asyncio.run(_run())
     except Exception as exc:
-        print(
-            json.dumps(
-                {
-                    "timestamp": datetime.now(UTC).isoformat(),
-                    "level": "ERROR",
-                    "service": "causalchain-scanner-migrate",
-                    "event": "migration_failed",
-                    "error_type": type(exc).__name__,
-                }
-            ),
-            file=sys.stderr,
-            flush=True,
-        )
+        payload: dict[str, object] = {
+            "timestamp": datetime.now(UTC).isoformat(),
+            "level": "ERROR",
+            "service": "causalchain-scanner-migrate",
+            "event": "migration_failed",
+            "error_type": type(exc).__name__,
+        }
+        if isinstance(exc, MigrationError):
+            payload["reason_code"] = exc.reason_code
+        print(json.dumps(payload), file=sys.stderr, flush=True)
         raise SystemExit(1) from None
 
 

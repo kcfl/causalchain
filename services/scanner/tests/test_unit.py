@@ -19,6 +19,8 @@ from app.config import Settings
 from app.db import DatabaseUnavailableError
 from app.events import EventType, canonical_request_hash, is_transition_allowed, normalize_utc
 from app.main import create_app, get_repository
+from app.migrate import MigrationError
+from app.migrate import main as migrate_main
 from app.models import (
     AppendEventRequest,
     CreateShipmentRequest,
@@ -270,3 +272,44 @@ async def test_fetch_created_replay_missing_event_row_raises_unavailable() -> No
             idempotency_key="k1",
             request_hash="abc",
         )
+
+
+@pytest.mark.parametrize(
+    ("exc", "expected_reason"),
+    [
+        (
+            MigrationError("ROLE_VERIFICATION_REQUIRED", "secret_pw_must_not_leak"),
+            "ROLE_VERIFICATION_REQUIRED",
+        ),
+        (
+            MigrationError("MANAGED_ROLE_OID_MISMATCH", "secret_pw_must_not_leak"),
+            "MANAGED_ROLE_OID_MISMATCH",
+        ),
+        (
+            MigrationError("METADATA_OWNER_MISMATCH", "secret_pw_must_not_leak"),
+            "METADATA_OWNER_MISMATCH",
+        ),
+        (RuntimeError("unexpected_secret_pw"), None),
+    ],
+)
+def test_migrate_main_emits_sanitized_reason_code(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    exc: Exception,
+    expected_reason: str | None,
+) -> None:
+    async def boom() -> None:
+        raise exc
+
+    monkeypatch.setattr("app.migrate._run", boom)
+    with pytest.raises(SystemExit) as exit_info:
+        migrate_main()
+
+    assert exit_info.value.code == 1
+    captured = capsys.readouterr()
+    assert "secret_pw" not in f"{captured.out}\n{captured.err}"
+    assert "Traceback" not in f"{captured.out}\n{captured.err}"
+    payload = json.loads(captured.err.strip())
+    assert payload["event"] == "migration_failed"
+    assert payload["error_type"] == type(exc).__name__
+    assert payload.get("reason_code") == expected_reason
