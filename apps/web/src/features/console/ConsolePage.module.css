@@ -698,6 +698,11 @@
   gap: 12px;
 }
 
+.reportFormGrid .evidenceInput {
+  flex: none;
+  width: 100%;
+}
+
 .reportFormActions {
   margin-top: 12px;
   display: flex;

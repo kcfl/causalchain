@@ -175,7 +175,14 @@ test('console investigation renders cited report, jumps to evidence record, and 
   await expect(page.locator('[data-status="healthy"]')).toBeVisible();
   await expect(page.locator('[data-investigation-state="idle"]')).toBeVisible();
 
-  await page.getByLabel('Investigation Tracking ID').fill('CC-INV-001');
+  const idInput = page.getByLabel('Investigation Tracking ID');
+  const alertInput = page.getByLabel('Alert wording');
+  const idBox = await idInput.boundingBox();
+  const alertBox = await alertInput.boundingBox();
+  expect(idBox?.height ?? 999).toBeLessThan(60);
+  expect(alertBox?.height ?? 999).toBeLessThan(60);
+
+  await idInput.fill('CC-INV-001');
   await page.getByRole('button', { name: 'Investigate shipment' }).click();
 
   await expect(page.locator('[data-investigation-outcome="published_projection_trailing"]')).toBeVisible();
@@ -219,7 +226,14 @@ test('console investigation layout has no horizontal overflow at 390x844 and 136
       await route.fulfill({ status: 200, json: makeReport(body.tracking_id) });
     });
     await page.goto('/console');
-    await page.getByLabel('Investigation Tracking ID').fill('CC-INV-001');
+    const idInput = page.getByLabel('Investigation Tracking ID');
+  const alertInput = page.getByLabel('Alert wording');
+  const idBox = await idInput.boundingBox();
+  const alertBox = await alertInput.boundingBox();
+  expect(idBox?.height ?? 999).toBeLessThan(60);
+  expect(alertBox?.height ?? 999).toBeLessThan(60);
+
+  await idInput.fill('CC-INV-001');
     await page.getByRole('button', { name: 'Investigate shipment' }).click();
     await expect(page.locator('[data-investigation-state="ready"]')).toBeVisible();
     const overflow = await page.evaluate(
