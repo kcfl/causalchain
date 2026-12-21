@@ -109,15 +109,19 @@ class TrackingEvidenceTool:
         tracking_id: str,
         *,
         ref_id: str,
+        timeout_override: float | None = None,
     ) -> tuple[EvidenceRecord, float]:
         cleaned = validate_tracking_id(tracking_id)
         target = f"/api/v1/tracking/{cleaned}/evidence"
         url = f"{self._base_url}{target}"
         started = time.monotonic()
+        effective_timeout = (
+            min(self._timeout, timeout_override) if timeout_override is not None else self._timeout
+        )
 
         try:
             async with httpx.AsyncClient(
-                timeout=self._timeout,
+                timeout=effective_timeout,
                 follow_redirects=False,
                 transport=self._transport,
             ) as client:

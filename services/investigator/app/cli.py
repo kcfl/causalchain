@@ -14,10 +14,11 @@ from app.config import Settings
 from app.evidence_tool import TrackingEvidenceTool
 from app.investigator import TrackingInvestigator
 from app.llm_client import (
-    ChatCompletionsClient,
     InvalidModelOutputError,
+    InvestigationTimeoutError,
     ModelUnavailableError,
 )
+from app.main import _build_llm_clients
 from app.schemas import InvestigationRequest, StaleTrackingAlert
 
 
@@ -48,20 +49,17 @@ async def _run(args: argparse.Namespace) -> int:
         cfg.evidence_api_url,
         timeout_seconds=cfg.evidence_timeout_seconds,
     )
-    llm = ChatCompletionsClient(
-        provider=cfg.llm_provider,
-        base_url=cfg.llm_base_url,
-        model=cfg.llm_model,
-        api_key=cfg.llm_api_key.get_secret_value(),
-        timeout_seconds=cfg.llm_timeout_seconds,
-    )
     investigator = TrackingInvestigator(
         evidence_tool=tool,
-        llm_client=llm,
+        llm_clients=_build_llm_clients(cfg),
         max_tool_rounds=cfg.max_tool_rounds,
+        total_timeout_seconds=cfg.total_timeout_seconds,
     )
     try:
         report = await investigator.investigate(req)
+    except InvestigationTimeoutError as exc:
+        sys.stderr.write(f"INVESTIGATION_TIMEOUT: {exc}\n")
+        return 5
     except ModelUnavailableError as exc:
         sys.stderr.write(f"MODEL_UNAVAILABLE: {exc}\n")
         return 3

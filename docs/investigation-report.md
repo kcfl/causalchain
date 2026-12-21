@@ -12,7 +12,8 @@ Companion health endpoints:
 
 - **Physical credential isolation**: `services/investigator` receives zero PostgreSQL credentials, zero Redis URLs, no Docker socket, and no shell/system-control tools.
 - **Single read-only tool exposed to the model**: `get_tracking_evidence(tracking_id)` — calls the merged `GET /api/v1/tracking/{tracking_id}/evidence` endpoint over HTTP with strict `tracking_id` validation (`^[A-Z0-9][A-Z0-9_-]{2,63}$`).
-- **Provider-independent LLM client**: Uses any OpenAI-compatible `/chat/completions` endpoint configured via `INVESTIGATOR_LLM_BASE_URL`, `INVESTIGATOR_LLM_MODEL`, and optional `INVESTIGATOR_LLM_API_KEY` (`SecretStr`). Never commits keys, logs auth headers, or returns raw provider errors.
+- **Provider-independent LLM chain (Gemini first, NVIDIA Nemotron fallback)**: Uses OpenAI-compatible `/chat/completions` endpoints configured via `INVESTIGATOR_LLM_*` (primary, default provider `gemini`) and optional `INVESTIGATOR_FALLBACK_LLM_*` (fallback, default provider `nvidia_nemotron`). If the primary fails with a provider availability error (e.g., `http_429`, `timeout`, `unreachable`, `http_5xx`), the workflow fails over to the fallback **only within the remaining total deadline**, records every attempt in `model.attempts`, and records the accepted provider/model in `model.provider` and `model.model`. Never commits keys, logs auth headers, or returns raw provider errors.
+- **Coordinated deadline budget (60s backend vs 70s browser)**: A single monotonic `INVESTIGATOR_TOTAL_TIMEOUT_SECONDS` (default **`60.0`**) bounds the entire investigation — tool calls, follow-up model turns, and provider failover combined. Every LLM call (`min(INVESTIGATOR_LLM_TIMEOUT_SECONDS, remaining)`) and evidence call (`min(INVESTIGATOR_EVIDENCE_TIMEOUT_SECONDS, remaining)`) is capped by remaining budget, and expiry returns sanitized HTTP `504 INVESTIGATION_TIMEOUT`. Laptop A should keep its browser/request timeout at **`70 s`** (`10 s` margin above the backend hard stop) so the browser always receives either the report or a clear terminal error within its timeout.
 - **No fabricated diagnoses**: If the configured model is missing or unreachable, the endpoint returns HTTP `503` (`MODEL_UNAVAILABLE`) instead of synthesizing a canned diagnosis.
 - **No automatic remediation**: Reports prepare one concrete read-only `next_check` for a human operator.
 
@@ -53,7 +54,7 @@ Companion health endpoints:
   "generated_at": "2026-12-22T00:50:05.123456Z",
   "mode": "model_backed",
   "model": {
-    "provider": "openai_compatible",
+    "provider": "gemini",
     "model": "example-model",
     "tool_calls": [
       {
@@ -63,7 +64,18 @@ Companion health endpoints:
         "status": "available",
         "duration_ms": 18.4
       }
-    ]
+    ],
+    "attempts": [
+      {
+        "provider": "gemini",
+        "model": "example-model",
+        "status": "accepted",
+        "error_code": null,
+        "duration_ms": 1240.5
+      }
+    ],
+    "total_deadline_seconds": 60.0,
+    "elapsed_ms": 1260.2
   },
   "tracking_id": "CC-DEMO-001",
   "alert": {
@@ -163,7 +175,8 @@ Before returning HTTP `200`, the service programmatically enforces:
 | Status | `error_code` | Meaning |
 | --- | --- | --- |
 | `422` | `INVALID_INPUT` | Malformed request or invalid `tracking_id` |
-| `502` | `INVALID_MODEL_OUTPUT` | Model response failed tool, schema, citation, or evidence-consistency validation |
-| `503` | `MODEL_UNAVAILABLE` | LLM endpoint not configured, timed out, or unreachable |
+| `502` | `INVALID_MODEL_OUTPUT` | Model response failed tool, schema, citation, or evidence-consistency validation (includes sanitized static reason code) |
+| `503` | `MODEL_UNAVAILABLE` | All configured LLM providers unavailable or unconfigured |
+| `504` | `INVESTIGATION_TIMEOUT` | Total investigation deadline (default `60s`, inside the coordinated `70s` browser timeout) expired before producing a validated report |
 
 *(Note: an upstream `404`, `503`, timeout, unreachable error, or malformed `200` from the evidence API itself is captured as an `EvidenceRecord` with `status: "not_found"` or `"unavailable"` — e.g. `INVALID_RESPONSE` — so the investigation returns HTTP `200` with `outcome: "insufficient_evidence"` and preserved uncertainty.)*

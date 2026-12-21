@@ -1,9 +1,11 @@
-"""Read-only stale-tracking investigation workflow using a single scoped tool."""
+"""Read-only stale-tracking investigation workflow with ordered failover and hard deadline."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
+import time
 from datetime import UTC, datetime
 from typing import Any
 from uuid import uuid4
@@ -14,6 +16,7 @@ from app.evidence_tool import TrackingEvidenceTool
 from app.llm_client import (
     GET_TRACKING_EVIDENCE_TOOL_SPEC,
     InvalidModelOutputError,
+    InvestigationTimeoutError,
     LLMClient,
     ModelUnavailableError,
 )
@@ -22,6 +25,7 @@ from app.schemas import (
     EvidenceRecord,
     InvestigationReport,
     InvestigationRequest,
+    ModelAttemptRecord,
     ModelMetadata,
     ModelReportDraft,
     SafetyBoundary,
@@ -96,24 +100,57 @@ def _extract_json_object(content: str) -> dict[str, Any]:
     return parsed
 
 
+def _remaining_seconds(deadline: float) -> float:
+    remaining = deadline - time.monotonic()
+    if remaining <= 0.0:
+        raise InvestigationTimeoutError("deadline_exceeded")
+    return remaining
+
+
 class TrackingInvestigator:
-    """Executes one read-only evidence-grounded investigation."""
+    """Executes one read-only evidence-grounded investigation within a single deadline."""
 
     def __init__(
         self,
         *,
         evidence_tool: TrackingEvidenceTool,
-        llm_client: LLMClient,
+        llm_client: LLMClient | None = None,
+        llm_clients: list[LLMClient] | None = None,
         max_tool_rounds: int = 3,
+        total_timeout_seconds: float = 60.0,
     ) -> None:
         self._evidence_tool = evidence_tool
-        self._llm = llm_client
+        if llm_clients is not None:
+            self._llm_clients = list(llm_clients)
+        elif llm_client is not None:
+            self._llm_clients = [llm_client]
+        else:
+            self._llm_clients = []
         self._max_tool_rounds = max_tool_rounds
+        self._total_timeout_seconds = total_timeout_seconds
 
-    async def investigate(self, request: InvestigationRequest) -> InvestigationReport:
-        if not self._llm.is_configured:
-            raise ModelUnavailableError("not_configured")
+    @property
+    def total_timeout_seconds(self) -> float:
+        return self._total_timeout_seconds
 
+    @property
+    def has_configured_model(self) -> bool:
+        return any(client.is_configured for client in self._llm_clients)
+
+    async def _run_provider(
+        self,
+        client: LLMClient,
+        request: InvestigationRequest,
+        *,
+        deadline: float,
+    ) -> tuple[
+        list[EvidenceRecord],
+        list[ToolCallRecord],
+        ModelReportDraft,
+        str,
+        str,
+        list[str],
+    ]:
         messages: list[dict[str, Any]] = [
             {"role": "system", "content": SYSTEM_PROMPT},
             {
@@ -133,7 +170,12 @@ class TrackingInvestigator:
         final_content: str | None = None
 
         for _round in range(self._max_tool_rounds):
-            reply = await self._llm.complete(messages, [GET_TRACKING_EVIDENCE_TOOL_SPEC])
+            remaining = _remaining_seconds(deadline)
+            reply = await client.complete(
+                messages,
+                [GET_TRACKING_EVIDENCE_TOOL_SPEC],
+                timeout_override=remaining,
+            )
             if not reply.tool_calls:
                 final_content = reply.content
                 break
@@ -164,8 +206,13 @@ class TrackingInvestigator:
                 if arg_tid != request.tracking_id:
                     raise InvalidModelOutputError("tool_tracking_id_mismatch")
 
+                remaining = _remaining_seconds(deadline)
                 ref_id = f"ev-{len(evidence_records) + 1}"
-                record, duration_ms = await self._evidence_tool.fetch(arg_tid, ref_id=ref_id)
+                record, duration_ms = await self._evidence_tool.fetch(
+                    arg_tid,
+                    ref_id=ref_id,
+                    timeout_override=remaining,
+                )
                 evidence_records.append(record)
                 tool_calls.append(
                     ToolCallRecord(
@@ -207,33 +254,156 @@ class TrackingInvestigator:
             )
             raise InvalidModelOutputError(str(exc)) from None
 
-        report = InvestigationReport(
-            investigation_id=uuid4(),
-            generated_at=datetime.now(UTC),
-            model=ModelMetadata(
-                provider=self._llm.provider_name,
-                model=self._llm.model_name,
-                tool_calls=tool_calls,
-            ),
-            tracking_id=request.tracking_id,
-            alert=request.alert,
-            outcome=outcome,
-            last_observed_stage=stage,
-            evidence=evidence_records,
-            findings=draft.findings,
-            alternative_explanations=draft.alternative_explanations,
-            uncertainty_notes=uncertainty_notes,
-            next_check=draft.next_check,
-            safety=SafetyBoundary(),
-        )
-        logger.info(
-            "investigation_completed",
-            extra={
-                "investigation_id": str(report.investigation_id),
-                "tracking_id": report.tracking_id,
-                "outcome": report.outcome,
-                "last_observed_stage": report.last_observed_stage,
-                "evidence_count": len(report.evidence),
-            },
-        )
-        return report
+        return evidence_records, tool_calls, draft, outcome, stage, uncertainty_notes
+
+    async def investigate(self, request: InvestigationRequest) -> InvestigationReport:
+        configured = [client for client in self._llm_clients if client.is_configured]
+        if not configured:
+            raise ModelUnavailableError("not_configured")
+
+        started = time.monotonic()
+        deadline = started + self._total_timeout_seconds
+        attempts: list[ModelAttemptRecord] = []
+        last_unavailable: ModelUnavailableError | None = None
+
+        for idx, client in enumerate(configured):
+            try:
+                remaining = _remaining_seconds(deadline)
+            except InvestigationTimeoutError:
+                logger.warning(
+                    "investigation_deadline_exceeded",
+                    extra={
+                        "tracking_id": request.tracking_id,
+                        "deadline_seconds": self._total_timeout_seconds,
+                    },
+                )
+                raise
+
+            attempt_started = time.monotonic()
+            try:
+                (
+                    evidence_records,
+                    tool_calls,
+                    draft,
+                    outcome,
+                    stage,
+                    uncertainty_notes,
+                ) = await asyncio.wait_for(
+                    self._run_provider(client, request, deadline=deadline),
+                    timeout=remaining,
+                )
+            except (TimeoutError, InvestigationTimeoutError):
+                duration_ms = round((time.monotonic() - attempt_started) * 1000, 2)
+                attempts.append(
+                    ModelAttemptRecord(
+                        provider=client.provider_name,
+                        model=client.model_name,
+                        status="timed_out",
+                        error_code="deadline_exceeded",
+                        duration_ms=duration_ms,
+                    )
+                )
+                logger.warning(
+                    "investigation_deadline_exceeded",
+                    extra={
+                        "tracking_id": request.tracking_id,
+                        "provider": client.provider_name,
+                        "model": client.model_name,
+                        "deadline_seconds": self._total_timeout_seconds,
+                        "duration_ms": duration_ms,
+                    },
+                )
+                raise InvestigationTimeoutError("deadline_exceeded") from None
+            except ModelUnavailableError as exc:
+                duration_ms = round((time.monotonic() - attempt_started) * 1000, 2)
+                error_code = str(exc)[:64] or "unavailable"
+                attempts.append(
+                    ModelAttemptRecord(
+                        provider=client.provider_name,
+                        model=client.model_name,
+                        status="failed",
+                        error_code=error_code,
+                        duration_ms=duration_ms,
+                    )
+                )
+                last_unavailable = exc
+                has_next = idx + 1 < len(configured)
+                logger.warning(
+                    "investigator_provider_failed",
+                    extra={
+                        "tracking_id": request.tracking_id,
+                        "provider": client.provider_name,
+                        "model": client.model_name,
+                        "error_code": error_code,
+                        "duration_ms": duration_ms,
+                        "will_failover": has_next and (deadline - time.monotonic() > 0.0),
+                    },
+                )
+                if has_next and deadline - time.monotonic() > 0.0:
+                    continue
+                if has_next:
+                    raise InvestigationTimeoutError("deadline_exceeded") from None
+                raise
+            except InvalidModelOutputError as exc:
+                duration_ms = round((time.monotonic() - attempt_started) * 1000, 2)
+                attempts.append(
+                    ModelAttemptRecord(
+                        provider=client.provider_name,
+                        model=client.model_name,
+                        status="failed",
+                        error_code=str(exc)[:64],
+                        duration_ms=duration_ms,
+                    )
+                )
+                raise
+
+            duration_ms = round((time.monotonic() - attempt_started) * 1000, 2)
+            attempts.append(
+                ModelAttemptRecord(
+                    provider=client.provider_name,
+                    model=client.model_name,
+                    status="accepted",
+                    error_code=None,
+                    duration_ms=duration_ms,
+                )
+            )
+            elapsed_ms = round((time.monotonic() - started) * 1000, 2)
+            report = InvestigationReport(
+                investigation_id=uuid4(),
+                generated_at=datetime.now(UTC),
+                model=ModelMetadata(
+                    provider=client.provider_name,
+                    model=client.model_name,
+                    tool_calls=tool_calls,
+                    attempts=attempts,
+                    total_deadline_seconds=self._total_timeout_seconds,
+                    elapsed_ms=elapsed_ms,
+                ),
+                tracking_id=request.tracking_id,
+                alert=request.alert,
+                outcome=outcome,
+                last_observed_stage=stage,
+                evidence=evidence_records,
+                findings=draft.findings,
+                alternative_explanations=draft.alternative_explanations,
+                uncertainty_notes=uncertainty_notes,
+                next_check=draft.next_check,
+                safety=SafetyBoundary(),
+            )
+            logger.info(
+                "investigation_completed",
+                extra={
+                    "investigation_id": str(report.investigation_id),
+                    "tracking_id": report.tracking_id,
+                    "provider": client.provider_name,
+                    "model": client.model_name,
+                    "outcome": report.outcome,
+                    "last_observed_stage": report.last_observed_stage,
+                    "evidence_count": len(report.evidence),
+                    "attempt_count": len(attempts),
+                    "elapsed_ms": elapsed_ms,
+                },
+            )
+            return report
+
+        raise last_unavailable or ModelUnavailableError("not_configured")

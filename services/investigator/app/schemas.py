@@ -127,12 +127,25 @@ class ToolCallRecord(BaseModel):
     duration_ms: float = Field(ge=0.0)
 
 
+class ModelAttemptRecord(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    provider: str
+    model: str
+    status: Literal["accepted", "failed", "timed_out"]
+    error_code: str | None = None
+    duration_ms: float = Field(ge=0.0)
+
+
 class ModelMetadata(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     provider: str
     model: str
     tool_calls: list[ToolCallRecord] = Field(min_length=1)
+    attempts: list[ModelAttemptRecord] = Field(default_factory=list)
+    total_deadline_seconds: float | None = Field(default=None, gt=0.0)
+    elapsed_ms: float | None = Field(default=None, ge=0.0)
 
 
 class EvidenceFinding(BaseModel):

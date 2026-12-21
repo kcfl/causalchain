@@ -44,6 +44,10 @@ class InvalidModelOutputError(RuntimeError):
     """Raised when model output violates tool, schema, citation, or consistency rules."""
 
 
+class InvestigationTimeoutError(RuntimeError):
+    """Raised when the total investigation deadline expires before completion."""
+
+
 @dataclass(frozen=True)
 class ToolCallRequest:
     call_id: str
@@ -72,6 +76,8 @@ class LLMClient(Protocol):
         self,
         messages: list[dict[str, Any]],
         tools: list[dict[str, Any]],
+        *,
+        timeout_override: float | None = None,
     ) -> LLMResponse: ...
 
 
@@ -111,6 +117,8 @@ class ChatCompletionsClient:
         self,
         messages: list[dict[str, Any]],
         tools: list[dict[str, Any]],
+        *,
+        timeout_override: float | None = None,
     ) -> LLMResponse:
         if not self.is_configured:
             raise ModelUnavailableError("not_configured")
@@ -127,10 +135,13 @@ class ChatCompletionsClient:
             "temperature": 0,
         }
         url = f"{self._base_url}/chat/completions"
+        effective_timeout = (
+            min(self._timeout, timeout_override) if timeout_override is not None else self._timeout
+        )
 
         try:
             async with httpx.AsyncClient(
-                timeout=self._timeout,
+                timeout=effective_timeout,
                 follow_redirects=False,
                 transport=self._transport,
             ) as client:

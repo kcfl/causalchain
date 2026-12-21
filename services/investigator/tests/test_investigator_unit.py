@@ -6,10 +6,12 @@ All model and evidence API responses in this file are deterministic local fixtur
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import subprocess
 import sys
+import time
 from datetime import UTC, datetime
 from typing import Any
 from uuid import uuid4
@@ -617,7 +619,270 @@ async def test_http_endpoints_and_error_sanitization() -> None:
         assert "secret_provider_detail" not in r_fail.text
 
     op = app.openapi()["paths"]["/api/v1/investigations"]["post"]
-    assert {"200", "422", "502", "503"}.issubset(set(op["responses"].keys()))
+    assert {"200", "422", "502", "503", "504"}.issubset(set(op["responses"].keys()))
+
+
+def test_default_provider_order_and_coordinated_deadline_budget() -> None:
+    cfg = Settings()
+    assert cfg.llm_provider == "gemini"
+    assert cfg.fallback_llm_provider == "nvidia_nemotron"
+    assert cfg.llm_timeout_seconds == 60.0
+    assert cfg.total_timeout_seconds == 60.0
+    # Backend deadline must stay strictly inside the coordinated 70s browser timeout.
+    assert cfg.total_timeout_seconds < 70.0
+
+    fb_only = Settings(
+        fallback_llm_base_url="https://integrate.api.nvidia.com/v1",
+        fallback_llm_model="nvidia/nemotron-fixture",
+    )
+    assert fb_only.has_primary_llm_config is False
+    assert fb_only.has_fallback_llm_config is True
+    assert fb_only.has_llm_config is True
+
+
+async def test_gemini_429_fails_over_to_nemotron_and_records_accepted_provider() -> None:
+    gemini_secret = "AIza-fake-gemini-key"
+    nvidia_secret = "nvapi-fake-nvidia-key"
+    captured_urls: list[str] = []
+    tool = TrackingEvidenceTool(
+        "http://evidence.local",
+        transport=_make_mock_evidence_transport(
+            200,
+            _evidence_payload(
+                "CC-FAILOVER-1",
+                accepted_seq=3,
+                outbox_status="PUBLISHED",
+                projected_seq=2,
+                redis_status="unavailable",
+                redis_error="timeout",
+            ),
+            captured_urls=captured_urls,
+        ),
+    )
+    gemini_429 = ChatCompletionsClient(
+        provider="gemini",
+        base_url="http://gemini.local/v1",
+        model="gemini-fixture",
+        api_key=gemini_secret,
+        transport=_make_mock_llm_transport({}, http_status=429),
+    )
+    nemotron_ok = ChatCompletionsClient(
+        provider="nvidia_nemotron",
+        base_url="http://nvidia.local/v1",
+        model="nemotron-fixture",
+        api_key=nvidia_secret,
+        transport=_make_mock_llm_transport(
+            _draft_json(
+                outcome="published_projection_trailing",
+                stage="outbox_published",
+                statement="Scan 3 is published while tracking remains at scan 2.",
+            ),
+            tracking_id="CC-FAILOVER-1",
+        ),
+    )
+    app = create_app(
+        settings=Settings(total_timeout_seconds=60.0),
+        evidence_tool=tool,
+        llm_clients=[gemini_429, nemotron_ok],
+    )
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test", timeout=70.0
+    ) as client:
+        resp = await client.post(
+            "/api/v1/investigations",
+            json=_request("CC-FAILOVER-1").model_dump(mode="json"),
+        )
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["model"]["provider"] == "nvidia_nemotron"
+    assert body["model"]["model"] == "nemotron-fixture"
+    assert body["model"]["total_deadline_seconds"] == 60.0
+    assert body["model"]["elapsed_ms"] >= 0.0
+    attempts = body["model"]["attempts"]
+    assert [(a["provider"], a["status"], a["error_code"]) for a in attempts] == [
+        ("gemini", "failed", "http_429"),
+        ("nvidia_nemotron", "accepted", None),
+    ]
+    assert captured_urls == ["http://evidence.local/api/v1/tracking/CC-FAILOVER-1/evidence"]
+    assert body["evidence"][0]["ref_id"] == "ev-1"
+    notes = " ".join(body["uncertainty_notes"]).lower()
+    assert "unavailable (timeout)" in notes
+    assert "stopped worker" in notes
+    assert gemini_secret not in resp.text
+    assert nvidia_secret not in resp.text
+
+
+async def test_gemini_429_to_invalid_nemotron_citation_returns_sanitized_502() -> None:
+    tool = TrackingEvidenceTool(
+        "http://evidence.local",
+        transport=_make_mock_evidence_transport(200, _evidence_payload("CC-FAILOVER-2")),
+    )
+    gemini_429 = ChatCompletionsClient(
+        provider="gemini",
+        base_url="http://gemini.local/v1",
+        model="gemini-fixture",
+        transport=_make_mock_llm_transport({}, http_status=429),
+    )
+    nemotron_bad = ChatCompletionsClient(
+        provider="nvidia_nemotron",
+        base_url="http://nvidia.local/v1",
+        model="nemotron-fixture",
+        transport=_make_mock_llm_transport(
+            _draft_json(
+                outcome="published_projection_trailing",
+                stage="outbox_published",
+                evidence_refs=["ev-99"],
+            ),
+            tracking_id="CC-FAILOVER-2",
+        ),
+    )
+    app = create_app(
+        settings=Settings(),
+        evidence_tool=tool,
+        llm_clients=[gemini_429, nemotron_bad],
+    )
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        resp = await client.post(
+            "/api/v1/investigations",
+            json=_request("CC-FAILOVER-2").model_dump(mode="json"),
+        )
+    assert resp.status_code == 502
+    assert resp.json()["error_code"] == "INVALID_MODEL_OUTPUT"
+    assert "unknown_citations:findings[1]" in resp.json()["detail"]
+
+
+async def test_total_deadline_stops_hung_primary_before_fallback_and_returns_504() -> None:
+    fallback_called = False
+
+    async def slow_primary(_request: httpx.Request) -> httpx.Response:
+        await asyncio.sleep(2.0)
+        return httpx.Response(200, json={})
+
+    async def spy_fallback(_request: httpx.Request) -> httpx.Response:
+        nonlocal fallback_called
+        fallback_called = True
+        return httpx.Response(200, json={})
+
+    tool = TrackingEvidenceTool(
+        "http://evidence.local",
+        transport=_make_mock_evidence_transport(200, _evidence_payload("CC-DEADLINE-1")),
+    )
+    primary = ChatCompletionsClient(
+        provider="gemini",
+        base_url="http://gemini.local/v1",
+        model="gemini-fixture",
+        timeout_seconds=60.0,
+        transport=httpx.MockTransport(slow_primary),
+    )
+    fallback = ChatCompletionsClient(
+        provider="nvidia_nemotron",
+        base_url="http://nvidia.local/v1",
+        model="nemotron-fixture",
+        timeout_seconds=60.0,
+        transport=httpx.MockTransport(spy_fallback),
+    )
+    app = create_app(
+        settings=Settings(total_timeout_seconds=0.2, evidence_timeout_seconds=0.1),
+        evidence_tool=tool,
+        llm_clients=[primary, fallback],
+    )
+    started = time.monotonic()
+    # Simulated browser client timeout strictly exceeds backend total deadline.
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test", timeout=1.5
+    ) as client:
+        resp = await client.post(
+            "/api/v1/investigations",
+            json=_request("CC-DEADLINE-1").model_dump(mode="json"),
+        )
+    elapsed = time.monotonic() - started
+    assert resp.status_code == 504
+    assert resp.json()["error_code"] == "INVESTIGATION_TIMEOUT"
+    assert fallback_called is False
+    assert elapsed < 1.0
+
+
+async def test_total_deadline_caps_failover_tool_and_second_model_turn() -> None:
+    turn = 0
+
+    async def slow_second_turn(_request: httpx.Request) -> httpx.Response:
+        nonlocal turn
+        turn += 1
+        if turn == 1:
+            return httpx.Response(
+                200,
+                json={
+                    "choices": [
+                        {
+                            "message": {
+                                "role": "assistant",
+                                "content": None,
+                                "tool_calls": [
+                                    {
+                                        "id": "call-1",
+                                        "type": "function",
+                                        "function": {
+                                            "name": "get_tracking_evidence",
+                                            "arguments": json.dumps(
+                                                {"tracking_id": "CC-DEADLINE-2"}
+                                            ),
+                                        },
+                                    }
+                                ],
+                            }
+                        }
+                    ]
+                },
+            )
+        await asyncio.sleep(2.0)
+        return httpx.Response(200, json={})
+
+    async def slow_evidence(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/health/live":
+            return httpx.Response(200, json={"status": "alive"})
+        await asyncio.sleep(0.1)
+        return httpx.Response(200, json=_evidence_payload("CC-DEADLINE-2"))
+
+    tool = TrackingEvidenceTool(
+        "http://evidence.local",
+        timeout_seconds=5.0,
+        transport=httpx.MockTransport(slow_evidence),
+    )
+    gemini_429 = ChatCompletionsClient(
+        provider="gemini",
+        base_url="http://gemini.local/v1",
+        model="gemini-fixture",
+        timeout_seconds=60.0,
+        transport=_make_mock_llm_transport({}, http_status=429),
+    )
+    nemotron_slow = ChatCompletionsClient(
+        provider="nvidia_nemotron",
+        base_url="http://nvidia.local/v1",
+        model="nemotron-fixture",
+        timeout_seconds=60.0,
+        transport=httpx.MockTransport(slow_second_turn),
+    )
+    app = create_app(
+        settings=Settings(total_timeout_seconds=0.35, evidence_timeout_seconds=0.25),
+        evidence_tool=tool,
+        llm_clients=[gemini_429, nemotron_slow],
+    )
+    started = time.monotonic()
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test", timeout=1.5
+    ) as client:
+        resp = await client.post(
+            "/api/v1/investigations",
+            json=_request("CC-DEADLINE-2").model_dump(mode="json"),
+        )
+    elapsed = time.monotonic() - started
+    assert resp.status_code == 504
+    assert resp.json()["error_code"] == "INVESTIGATION_TIMEOUT"
+    assert turn == 2
+    assert elapsed < 1.0
 
 
 def test_settings_hide_credentials_and_reject_embedded_url_creds() -> None:

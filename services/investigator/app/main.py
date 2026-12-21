@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import sys
 from datetime import UTC, datetime
 
@@ -17,6 +18,7 @@ from app.investigator import TrackingInvestigator
 from app.llm_client import (
     ChatCompletionsClient,
     InvalidModelOutputError,
+    InvestigationTimeoutError,
     LLMClient,
     ModelUnavailableError,
 )
@@ -29,6 +31,7 @@ from app.schemas import (
 )
 
 _RESERVED_LOG_ATTRS = frozenset(logging.makeLogRecord({}).__dict__.keys())
+_SAFE_REASON_RE = re.compile(r"^[a-z0-9_:\[\]-]{1,80}$")
 
 
 class _UTCJsonFormatter(logging.Formatter):
@@ -78,6 +81,34 @@ def _load_settings() -> Settings:
         raise ConfigurationError(f"Invalid configuration: {summary}") from None
 
 
+def _build_llm_clients(cfg: Settings) -> list[LLMClient]:
+    primary = ChatCompletionsClient(
+        provider=cfg.llm_provider,
+        base_url=cfg.llm_base_url,
+        model=cfg.llm_model,
+        api_key=cfg.llm_api_key.get_secret_value(),
+        timeout_seconds=cfg.llm_timeout_seconds,
+    )
+    fallback = ChatCompletionsClient(
+        provider=cfg.fallback_llm_provider,
+        base_url=cfg.fallback_llm_base_url,
+        model=cfg.fallback_llm_model,
+        api_key=cfg.fallback_llm_api_key.get_secret_value(),
+        timeout_seconds=cfg.llm_timeout_seconds,
+    )
+    clients: list[LLMClient] = []
+    if primary.is_configured:
+        clients.append(primary)
+    if fallback.is_configured:
+        clients.append(fallback)
+    return clients
+
+
+def _sanitize_reason(exc: Exception) -> str:
+    raw = str(exc).strip()
+    return raw if _SAFE_REASON_RE.match(raw) else "validation_failed"
+
+
 def get_settings(request: Request) -> Settings:
     return request.app.state.settings
 
@@ -94,6 +125,7 @@ def create_app(
     settings: Settings | None = None,
     evidence_tool: TrackingEvidenceTool | None = None,
     llm_client: LLMClient | None = None,
+    llm_clients: list[LLMClient] | None = None,
 ) -> FastAPI:
     cfg = settings or _load_settings()
     _configure_logging(cfg.log_level)
@@ -102,17 +134,18 @@ def create_app(
         cfg.evidence_api_url,
         timeout_seconds=cfg.evidence_timeout_seconds,
     )
-    llm = llm_client or ChatCompletionsClient(
-        provider=cfg.llm_provider,
-        base_url=cfg.llm_base_url,
-        model=cfg.llm_model,
-        api_key=cfg.llm_api_key.get_secret_value(),
-        timeout_seconds=cfg.llm_timeout_seconds,
-    )
+    if llm_clients is not None:
+        clients = list(llm_clients)
+    elif llm_client is not None:
+        clients = [llm_client]
+    else:
+        clients = _build_llm_clients(cfg)
+
     investigator = TrackingInvestigator(
         evidence_tool=tool,
-        llm_client=llm,
+        llm_clients=clients,
         max_tool_rounds=cfg.max_tool_rounds,
+        total_timeout_seconds=cfg.total_timeout_seconds,
     )
 
     application = FastAPI(
@@ -125,7 +158,7 @@ def create_app(
     )
     application.state.settings = cfg
     application.state.evidence_tool = tool
-    application.state.llm_client = llm
+    application.state.llm_clients = clients
     application.state.investigator = investigator
 
     @application.get("/health/live", response_model=LiveResponse, tags=["health"])
@@ -143,7 +176,7 @@ def create_app(
         tool_dep: TrackingEvidenceTool = Depends(get_evidence_tool),
     ) -> JSONResponse:
         ev_ok = await tool_dep.check_reachable()
-        llm_ok = bool(request.app.state.llm_client.is_configured)
+        llm_ok = request.app.state.investigator.has_configured_model
         ready = ev_ok and llm_ok
         body = ReadyResponse(
             status="ready" if ready else "not_ready",
@@ -160,6 +193,7 @@ def create_app(
             status.HTTP_422_UNPROCESSABLE_CONTENT: {"model": ErrorResponse},
             status.HTTP_502_BAD_GATEWAY: {"model": ErrorResponse},
             status.HTTP_503_SERVICE_UNAVAILABLE: {"model": ErrorResponse},
+            status.HTTP_504_GATEWAY_TIMEOUT: {"model": ErrorResponse},
         },
         tags=["investigations"],
     )
@@ -169,6 +203,17 @@ def create_app(
     ) -> JSONResponse:
         try:
             report = await inv_dep.investigate(payload)
+        except InvestigationTimeoutError:
+            return JSONResponse(
+                status_code=status.HTTP_504_GATEWAY_TIMEOUT,
+                content=ErrorResponse(
+                    detail=(
+                        f"Investigation exceeded the {inv_dep.total_timeout_seconds:g}s "
+                        "total deadline before returning a validated report."
+                    ),
+                    error_code="INVESTIGATION_TIMEOUT",
+                ).model_dump(),
+            )
         except ModelUnavailableError:
             return JSONResponse(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -177,11 +222,15 @@ def create_app(
                     error_code="MODEL_UNAVAILABLE",
                 ).model_dump(),
             )
-        except InvalidModelOutputError:
+        except InvalidModelOutputError as exc:
+            reason = _sanitize_reason(exc)
             return JSONResponse(
                 status_code=status.HTTP_502_BAD_GATEWAY,
                 content=ErrorResponse(
-                    detail="Investigation model returned an output that failed evidence checks.",
+                    detail=(
+                        "Investigation model returned an output that failed "
+                        f"evidence checks ({reason})."
+                    ),
                     error_code="INVALID_MODEL_OUTPUT",
                 ).model_dump(),
             )

@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from urllib.parse import urlparse
 
-from pydantic import Field, SecretStr, field_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from app import __version__
@@ -46,12 +46,24 @@ class Settings(BaseSettings):
     evidence_api_url: str = "http://127.0.0.1:8000"
     evidence_timeout_seconds: float = Field(default=5.0, gt=0.0, le=30.0)
 
-    # Provider-independent OpenAI-compatible Chat Completions endpoint.
-    llm_provider: str = "openai_compatible"
+    # Single total budget for an entire investigation (tool calls, turns, and failover).
+    # Kept strictly below the coordinated 70s browser timeout so the caller always receives
+    # either a validated report or a sanitized terminal error.
+    total_timeout_seconds: float = Field(default=60.0, gt=0.0, le=65.0)
+
+    # Primary provider (planned default: Gemini OpenAI-compatible endpoint).
+    llm_provider: str = "gemini"
     llm_base_url: str = ""
     llm_api_key: SecretStr = SecretStr("")
     llm_model: str = ""
-    llm_timeout_seconds: float = Field(default=30.0, gt=0.0, le=120.0)
+    llm_timeout_seconds: float = Field(default=60.0, gt=0.0, le=65.0)
+
+    # Optional fallback provider (planned default: NVIDIA Nemotron OpenAI-compatible endpoint).
+    fallback_llm_provider: str = "nvidia_nemotron"
+    fallback_llm_base_url: str = ""
+    fallback_llm_api_key: SecretStr = SecretStr("")
+    fallback_llm_model: str = ""
+
     max_tool_rounds: int = Field(default=3, ge=1, le=5)
 
     @field_validator("evidence_api_url")
@@ -59,11 +71,25 @@ class Settings(BaseSettings):
     def _check_evidence_url(cls, value: str) -> str:
         return _validate_http_url(value, allow_empty=False)
 
-    @field_validator("llm_base_url")
+    @field_validator("llm_base_url", "fallback_llm_base_url")
     @classmethod
     def _check_llm_url(cls, value: str) -> str:
         return _validate_http_url(value, allow_empty=True)
 
+    @model_validator(mode="after")
+    def _validate_timeout_budget(self) -> Settings:
+        if self.total_timeout_seconds < self.evidence_timeout_seconds:
+            raise ValueError("total_timeout_seconds must be >= evidence_timeout_seconds")
+        return self
+
+    @property
+    def has_primary_llm_config(self) -> bool:
+        return bool(self.llm_base_url and self.llm_model.strip())
+
+    @property
+    def has_fallback_llm_config(self) -> bool:
+        return bool(self.fallback_llm_base_url and self.fallback_llm_model.strip())
+
     @property
     def has_llm_config(self) -> bool:
-        return bool(self.llm_base_url and self.llm_model.strip())
+        return self.has_primary_llm_config or self.has_fallback_llm_config
