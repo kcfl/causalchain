@@ -2,16 +2,17 @@
 
 CausalChain is an autonomous, **read-only** incident investigation framework built for the IITM FedEx SMART Center Hackathon. Its goal is to investigate failures in a live logistics data platform using real telemetry, test competing hypotheses, and produce evidence-backed human approval packages without ever modifying investigated systems.
 
-## Current Status (Phase 3B.1)
+## Current Status (Phase 3B.2)
 
 ### Implemented
-- Investigation API foundation (`services/api`, `127.0.0.1:8000`) with strict health/readiness/status endpoints and clean startup config redaction.
-- Shipment scanner ingestion service (`services/scanner`, `127.0.0.1:8001`) backed by PostgreSQL 17 with versioned idempotent SQL migrations (`scanner-migrate`), least-privilege `scanner_app` DB role, append-only `shipment_events`, transactional `shipment_outbox`, deterministic idempotency, transition policy, and per-shipment `pg_advisory_xact_lock` serialization.
-- Non-root, read-only Docker containers orchestrated with `postgres:17-alpine` (named volume) and `redis:7.4-alpine` (`noeviction`) on an isolated Compose network.
-- See [`docs/shipment-ingestion.md`](./docs/shipment-ingestion.md) for schema, state transitions, idempotency, and API examples.
+- Investigation API (`services/api`, `127.0.0.1:8000`) with strict health/readiness/status endpoints, clean startup config redaction, and read-only `GET /api/v1/tracking/{tracking_id}` reading projected tracking history.
+- Shipment scanner ingestion service (`services/scanner`, `127.0.0.1:8001`) backed by PostgreSQL 17 with versioned idempotent SQL migrations (`0001` + `0002`, `scanner-migrate`), least-privilege DB roles (`scanner_app`, `api_readonly`, `publisher_app`, `worker_app`), append-only `shipment_events`, and transactional `shipment_outbox`.
+- Asynchronous tracking pipeline (`services/pipeline`): separate non-root `outbox-publisher` (internal `:9101`) and `tracking-worker` (internal `:9102`) containers using Redis Streams (`causalchain:shipments:v1`, consumer group `tracking-projector-v1`), AOF persistence (`redis_data`), PG-backed replay reconciliation, idempotent atomic projection updates, and sequence-gap buffering.
+- Non-root, read-only Docker containers orchestrated with `postgres:17-alpine` and `redis:7.4-alpine` (`noeviction`, AOF) on an isolated Compose network.
+- See [`docs/shipment-ingestion.md`](./docs/shipment-ingestion.md) and [`docs/tracking-pipeline.md`](./docs/tracking-pipeline.md) for schemas, stream contracts, recovery behavior, and API examples.
 
 ### Planned (Not Implemented)
-- Redis Streams outbox relay, workers, and continuous traffic generator
+- Continuous traffic generator
 - Independent Prometheus observability stack
 - Read-only investigation gateway (potential Rust + Axum)
 - Provider-independent AI investigation engine & hypothesis challenger
