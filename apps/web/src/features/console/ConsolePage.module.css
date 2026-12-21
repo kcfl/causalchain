@@ -686,3 +686,172 @@
     gap: 2px;
   }
 }
+
+/* Read-only investigation report */
+#investigation-report {
+  scroll-margin-top: 84px;
+}
+
+.reportFormGrid {
+  display: grid;
+  grid-template-columns: minmax(220px, 1fr) minmax(260px, 2fr);
+  gap: 12px;
+}
+
+.reportFormActions {
+  margin-top: 12px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+
+.reportList {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.reportItem {
+  padding-top: 12px;
+  border-top: 1px solid var(--console-border);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.reportItem:first-child {
+  padding-top: 0;
+  border-top: 0;
+}
+
+.reportItemHeader {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.reportStatement {
+  margin: 0;
+  font-size: 0.9rem;
+  line-height: 1.5;
+  color: var(--console-ink);
+}
+
+.reportSubtext {
+  margin: 0;
+  font-size: 0.8125rem;
+  line-height: 1.48;
+  color: var(--console-ink-secondary);
+}
+
+.refRow {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.refChip {
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--status-healthy);
+  background: rgba(92, 200, 255, 0.12);
+  color: var(--status-healthy);
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.refChip:hover {
+  background: rgba(92, 200, 255, 0.24);
+  color: var(--console-ink);
+}
+
+.refChip:focus-visible {
+  outline: 2px solid var(--status-healthy);
+  outline-offset: 2px;
+}
+
+.refBadge {
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--console-border-strong);
+  background: var(--console-elevated);
+  color: var(--console-ink);
+  font-size: 0.75rem;
+  font-weight: 700;
+}
+
+.uncertaintyBox {
+  margin-top: 14px;
+  padding: 12px 14px;
+  border-radius: var(--radius-sm);
+  border: 1px solid rgba(240, 180, 73, 0.45);
+  background: rgba(240, 180, 73, 0.06);
+}
+
+.uncertaintyTitle {
+  margin: 0 0 6px;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: var(--status-warning);
+}
+
+.uncertaintyList {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 0.8125rem;
+  line-height: 1.48;
+  color: var(--console-ink-secondary);
+}
+
+.evidenceRecordStack {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.evidenceRecord {
+  padding: 12px 14px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--console-border);
+  background: var(--console-bg);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  scroll-margin-top: 84px;
+}
+
+.evidenceRecord:focus-visible {
+  outline: 2px solid var(--status-healthy);
+  outline-offset: 2px;
+}
+
+.evidenceRecordActive {
+  border-color: var(--status-healthy);
+  background: rgba(92, 200, 255, 0.06);
+}
+
+.safetyStrip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  padding: 10px 14px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--console-border);
+  background: var(--console-surface);
+  font-size: 0.78125rem;
+  color: var(--console-ink-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+@media (max-width: 720px) {
+  .reportFormGrid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

@@ -8,6 +8,7 @@ import {
 import { formatLatencyMs, formatUptime, formatUtcTimestamp } from '../../lib/format';
 import type { DependencyCheck } from '../../services/api/systemStatus';
 import styles from './ConsolePage.module.css';
+import { InvestigationReportSection } from './InvestigationReportSection';
 import { ShipmentEvidenceSection } from './ShipmentEvidenceSection';
 
 function StatusBadgeLabel({ kind }: { kind: ConsoleStatusKind }) {
@@ -342,6 +343,8 @@ export function ConsolePage() {
         </section>
 
         <ShipmentEvidenceSection />
+
+        <InvestigationReportSection />
 
         <p className={styles.scopeNote}>
           Read-only operator console. System dependency status and per-shipment pipeline evidence
