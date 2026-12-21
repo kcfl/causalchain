@@ -882,3 +882,142 @@ def test_tracking_snapshot_consistency_under_concurrent_projection_commit() -> N
         _compose("start", "outbox-publisher", "tracking-worker")
     _wait_service_ready("outbox-publisher", 9101)
     _wait_service_ready("tracking-worker", 9102)
+
+
+def test_tracking_evidence_before_during_after_and_unavailable_sources() -> None:
+    """Verify /evidence across caught-up, trailing, recovery, awaiting-first, 404, Redis/PG down."""
+    _require_compose()
+    tid = _tid("CC-EV")
+    tid_wait = _tid("CC-EVW")
+    corr = str(uuid4())
+    base = datetime(2026, 12, 21, 5, 40, tzinfo=UTC)
+
+    with httpx.Client() as client:
+        # Unknown and invalid IDs.
+        assert (
+            client.get(f"{API_URL}/api/v1/tracking/{_tid('CC-EV404')}/evidence").status_code == 404
+        )
+        assert client.get(f"{API_URL}/api/v1/tracking/bad-id!/evidence").status_code == 422
+
+        # 1. BEFORE: caught up at sequence 1.
+        c = _create_shipment(client, tid, corr_id=corr)
+        assert c.status_code == 201
+        init_eid = c.json()["initial_event"]["id"]
+        _wait_tracking(tid, expected_status_code=200, min_sequence=1)
+        _wait_outbox_status(init_eid, "PUBLISHED")
+
+        before = client.get(f"{API_URL}/api/v1/tracking/{tid}/evidence", timeout=5.0)
+        assert before.status_code == 200
+        bj = before.json()
+        assert bj["accepted"]["event_id"] == init_eid
+        assert bj["accepted"]["correlation_id"] == corr
+        assert bj["accepted"]["outbox"]["status"] == "PUBLISHED"
+        assert bj["accepted"]["outbox"]["published_at"] is not None
+        assert bj["projection"]["event_id"] == init_eid
+        assert bj["comparison"] == {
+            "accepted_sequence": 1,
+            "projected_sequence": 1,
+            "projection_lag_events": 0,
+            "projection_caught_up": True,
+        }
+        assert bj["redis_consumer_group"]["scope"] == "consumer_group_wide"
+        assert bj["redis_consumer_group"]["status"] == "available"
+
+        # 2. DURING: stop worker, append seq 2 to tid and create tid_wait awaiting first projection.
+        _compose("stop", "tracking-worker")
+        try:
+            e2 = _append_event(client, tid, f"{tid}-2", "PICKED_UP", "BLR", base, corr_id=corr)
+            assert e2.status_code == 201
+            eid2 = e2.json()["event"]["id"]
+            _wait_outbox_status(eid2, "PUBLISHED")
+
+            cw = _create_shipment(client, tid_wait, corr_id=corr)
+            assert cw.status_code == 201
+            ew_id = cw.json()["initial_event"]["id"]
+            _wait_outbox_status(ew_id, "PUBLISHED")
+
+            # Customer tracking endpoint stays strictly unchanged (seq 1 on tid, 202 on tid_wait).
+            assert client.get(f"{API_URL}/api/v1/tracking/{tid}").json()["last_sequence"] == 1
+            assert client.get(f"{API_URL}/api/v1/tracking/{tid_wait}").status_code == 202
+
+            during = client.get(f"{API_URL}/api/v1/tracking/{tid}/evidence", timeout=5.0)
+            assert during.status_code == 200
+            dj = during.json()
+            assert dj["accepted"]["event_id"] == eid2
+            assert dj["accepted"]["sequence"] == 2
+            assert dj["accepted"]["outbox"]["status"] == "PUBLISHED"
+            assert dj["projection"]["event_id"] == init_eid
+            assert dj["projection"]["sequence"] == 1
+            assert dj["comparison"] == {
+                "accepted_sequence": 2,
+                "projected_sequence": 1,
+                "projection_lag_events": 1,
+                "projection_caught_up": False,
+            }
+
+            waiting = client.get(f"{API_URL}/api/v1/tracking/{tid_wait}/evidence", timeout=5.0)
+            assert waiting.status_code == 200
+            wj = waiting.json()
+            assert wj["accepted"]["event_id"] == ew_id
+            assert wj["projection"] is None
+            assert wj["comparison"] == {
+                "accepted_sequence": 1,
+                "projected_sequence": None,
+                "projection_lag_events": 1,
+                "projection_caught_up": False,
+            }
+        finally:
+            _compose("start", "tracking-worker")
+
+        # 3. AFTER: worker recovers and catches up.
+        _wait_service_ready("tracking-worker", 9102)
+        _wait_tracking(tid, expected_status_code=200, min_sequence=2)
+        _wait_tracking(tid_wait, expected_status_code=200, min_sequence=1)
+
+        after = client.get(f"{API_URL}/api/v1/tracking/{tid}/evidence", timeout=5.0)
+        assert after.status_code == 200
+        aj = after.json()
+        assert aj["accepted"]["event_id"] == eid2
+        assert aj["projection"]["event_id"] == eid2
+        assert aj["comparison"] == {
+            "accepted_sequence": 2,
+            "projected_sequence": 2,
+            "projection_lag_events": 0,
+            "projection_caught_up": True,
+        }
+
+        # 4. Unavailable Redis: PostgreSQL evidence stays 200; Redis is explicitly unavailable.
+        _compose("stop", "redis")
+        try:
+            rd_down = client.get(f"{API_URL}/api/v1/tracking/{tid}/evidence", timeout=5.0)
+            assert rd_down.status_code == 200
+            rj = rd_down.json()
+            assert rj["accepted"]["sequence"] == 2
+            assert rj["projection"]["sequence"] == 2
+            assert rj["redis_consumer_group"]["scope"] == "consumer_group_wide"
+            assert rj["redis_consumer_group"]["status"] == "unavailable"
+            assert rj["redis_consumer_group"]["pending_entries"] is None
+            assert rj["redis_consumer_group"]["lag"] is None
+            assert rj["redis_consumer_group"]["error"] in ("unavailable", "timeout")
+        finally:
+            _compose("start", "redis")
+        _wait_service_ready("outbox-publisher", 9101)
+        _wait_service_ready("tracking-worker", 9102)
+
+        # 5. Unavailable PostgreSQL: sanitized 503.
+        _compose("stop", "postgres")
+        try:
+            pg_down = client.get(f"{API_URL}/api/v1/tracking/{tid}/evidence", timeout=5.0)
+            assert pg_down.status_code == 503
+            assert pg_down.json()["error_code"] in ("DATABASE_UNAVAILABLE", "DATABASE_TIMEOUT")
+            assert "Traceback" not in pg_down.text
+        finally:
+            _compose("start", "postgres")
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            if client.get(f"{API_URL}/health/ready", timeout=5.0).status_code == 200:
+                break
+            time.sleep(0.5)
+        assert (
+            client.get(f"{API_URL}/api/v1/tracking/{tid}/evidence", timeout=5.0).status_code == 200
+        )

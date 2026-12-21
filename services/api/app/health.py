@@ -187,6 +187,13 @@ class DependencyManager:
                 return None
             return self._redis
 
+    async def get_redis_client(self) -> Redis | None:
+        """Return the shared Redis client (creating it lazily within bounded timeout)."""
+        return await asyncio.wait_for(
+            self._ensure_redis_client(),
+            timeout=self._settings.dependency_timeout_seconds,
+        )
+
     async def check_postgres(self) -> DependencyCheck:
         if not self._settings.has_postgres_config:
             return DependencyCheck(status="unhealthy", error="not_configured")
