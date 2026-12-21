@@ -8,6 +8,7 @@ import {
 import { formatLatencyMs, formatUptime, formatUtcTimestamp } from '../../lib/format';
 import type { DependencyCheck } from '../../services/api/systemStatus';
 import styles from './ConsolePage.module.css';
+import { ShipmentEvidenceSection } from './ShipmentEvidenceSection';
 
 function StatusBadgeLabel({ kind }: { kind: ConsoleStatusKind }) {
   switch (kind) {
@@ -340,9 +341,11 @@ export function ConsolePage() {
           </div>
         </section>
 
+        <ShipmentEvidenceSection />
+
         <p className={styles.scopeNote}>
-          Read-only monitoring view. Incident timelines, service topology, redacted evidence, and
-          human-approved remediation packages appear as their live data streams come online.
+          Read-only operator console. System dependency status and per-shipment pipeline evidence
+          reflect live backend observations; no values or diagnoses are fabricated.
         </p>
       </main>
 

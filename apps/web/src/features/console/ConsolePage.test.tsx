@@ -11,12 +11,80 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function renderConsole() {
+function renderConsole(initialEntry = '/console') {
   return render(
-    <MemoryRouter initialEntries={['/console']}>
+    <MemoryRouter initialEntries={[initialEntry]}>
       <ConsolePage />
     </MemoryRouter>,
   );
+}
+
+function makeSystemStatusBody() {
+  return {
+    application: 'causalchain-api',
+    version: '0.1.0',
+    timestamp: '2026-12-20T06:00:00Z',
+    ready: true,
+    status: 'ready',
+    uptime_seconds: 125,
+    dependencies: {
+      postgres: { status: 'healthy', latency_ms: 2.4 },
+      redis: { status: 'healthy', latency_ms: 0.9 },
+    },
+  };
+}
+
+function makeEvidenceFixture(overrides?: Record<string, unknown>) {
+  return {
+    tracking_id: 'CC-EVID-001',
+    shipment_id: '11111111-1111-4111-8111-111111111111',
+    observed_at: '2026-12-21T05:45:00.123456Z',
+    accepted: {
+      event_id: '22222222-2222-4222-8222-222222222222',
+      sequence: 3,
+      event_type: 'IN_TRANSIT',
+      facility_id: 'BLR',
+      correlation_id: '33333333-3333-4333-8333-333333333333',
+      occurred_at: '2026-12-21T05:40:00Z',
+      ingested_at: '2026-12-21T05:40:01.000000Z',
+      outbox: {
+        outbox_id: '44444444-4444-4444-8444-444444444444',
+        status: 'PUBLISHED',
+        created_at: '2026-12-21T05:40:01.000000Z',
+        published_at: '2026-12-21T05:40:01.250000Z',
+        attempt_count: 1,
+        stream_message_id: '1734759601250-0',
+        last_error: null,
+      },
+    },
+    projection: {
+      event_id: '55555555-5555-4555-8555-555555555555',
+      sequence: 2,
+      event_type: 'PICKED_UP',
+      facility_id: 'DEL',
+      correlation_id: '33333333-3333-4333-8333-333333333333',
+      occurred_at: '2026-12-21T05:35:00Z',
+      ingested_at: '2026-12-21T05:35:01.000000Z',
+      projected_at: '2026-12-21T05:35:01.400000Z',
+    },
+    comparison: {
+      accepted_sequence: 3,
+      projected_sequence: 2,
+      projection_lag_events: 1,
+      projection_caught_up: false,
+    },
+    redis_consumer_group: {
+      scope: 'consumer_group_wide',
+      status: 'available',
+      stream: 'causalchain:shipments:v1',
+      consumer_group: 'tracking-projector-v1',
+      pending_entries: 0,
+      lag: 1,
+      consumers: 1,
+      error: null,
+    },
+    ...overrides,
+  };
 }
 
 describe('ConsolePage', () => {
@@ -98,5 +166,221 @@ describe('ConsolePage', () => {
       expect(screen.getByText('Degraded')).toBeInTheDocument();
     });
     expect(screen.getByText(/Redis \(unavailable\)/i)).toBeInTheDocument();
+  });
+
+  it('shows accepted/published vs tracking scan without inventing a stopped worker diagnosis', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((input: string | URL) => {
+        const url = String(input);
+        if (url.includes('/evidence')) {
+          return Promise.resolve(
+            new Response(JSON.stringify(makeEvidenceFixture()), {
+              status: 200,
+              headers: { 'Content-Type': 'application/json' },
+            }),
+          );
+        }
+        return Promise.resolve(
+          new Response(JSON.stringify(makeSystemStatusBody()), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+        );
+      }),
+    );
+
+    renderConsole('/console?tracking=CC-EVID-001');
+
+    await waitFor(() => {
+      expect(
+        screen.getByText('Scan 3 was accepted and published. Tracking currently shows scan 2.'),
+      ).toBeInTheDocument();
+    });
+    expect(screen.getByText(/No direct worker liveness observation/i)).toBeInTheDocument();
+    expect(screen.getByText(/scope: consumer_group_wide/i)).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Customer tracking view' })).toHaveAttribute(
+      'href',
+      '/track/CC-EVID-001',
+    );
+  });
+
+  it('does not show a lag warning for an old shipment whose accepted and projected sequences match', async () => {
+    const oldMatched = makeEvidenceFixture({
+      tracking_id: 'CC-OLD-999',
+      accepted: {
+        event_id: '22222222-2222-4222-8222-222222222222',
+        sequence: 3,
+        event_type: 'DELIVERED',
+        facility_id: 'MAA',
+        correlation_id: '33333333-3333-4333-8333-333333333333',
+        occurred_at: '2020-01-10T08:00:00Z',
+        ingested_at: '2020-01-10T08:00:01Z',
+        outbox: {
+          outbox_id: '44444444-4444-4444-8444-444444444444',
+          status: 'PUBLISHED',
+          created_at: '2020-01-10T08:00:01Z',
+          published_at: '2020-01-10T08:00:02Z',
+          attempt_count: 1,
+          stream_message_id: '1578643202000-0',
+          last_error: null,
+        },
+      },
+      projection: {
+        event_id: '22222222-2222-4222-8222-222222222222',
+        sequence: 3,
+        event_type: 'DELIVERED',
+        facility_id: 'MAA',
+        correlation_id: '33333333-3333-4333-8333-333333333333',
+        occurred_at: '2020-01-10T08:00:00Z',
+        ingested_at: '2020-01-10T08:00:01Z',
+        projected_at: '2020-01-10T08:00:03Z',
+      },
+      comparison: {
+        accepted_sequence: 3,
+        projected_sequence: 3,
+        projection_lag_events: 0,
+        projection_caught_up: true,
+      },
+      redis_consumer_group: {
+        scope: 'consumer_group_wide',
+        status: 'available',
+        stream: 'causalchain:shipments:v1',
+        consumer_group: 'tracking-projector-v1',
+        pending_entries: 0,
+        lag: 0,
+        consumers: 1,
+        error: null,
+      },
+    });
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((input: string | URL) => {
+        const url = String(input);
+        if (url.includes('/evidence')) {
+          return Promise.resolve(
+            new Response(JSON.stringify(oldMatched), {
+              status: 200,
+              headers: { 'Content-Type': 'application/json' },
+            }),
+          );
+        }
+        return Promise.resolve(
+          new Response(JSON.stringify(makeSystemStatusBody()), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+        );
+      }),
+    );
+
+    renderConsole('/console?tracking=CC-OLD-999');
+
+    await waitFor(() => {
+      expect(screen.getByText('Projection matches accepted scan 3.')).toBeInTheDocument();
+    });
+    expect(screen.getByText('Caught up')).toBeInTheDocument();
+    expect(screen.queryByText(/Projection lagging/i)).not.toBeInTheDocument();
+  });
+
+  it('preserves last successful observation with timestamp and unavailable list when refresh fails', async () => {
+    let evidenceCalls = 0;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((input: string | URL) => {
+        const url = String(input);
+        if (url.includes('/evidence')) {
+          evidenceCalls += 1;
+          if (evidenceCalls >= 2) {
+            return Promise.resolve(
+              new Response(
+                JSON.stringify({
+                  detail: 'Tracking evidence is temporarily unavailable.',
+                  error_code: 'DATABASE_UNAVAILABLE',
+                }),
+                { status: 503, headers: { 'Content-Type': 'application/json' } },
+              ),
+            );
+          }
+          return Promise.resolve(
+            new Response(JSON.stringify(makeEvidenceFixture()), {
+              status: 200,
+              headers: { 'Content-Type': 'application/json' },
+            }),
+          );
+        }
+        return Promise.resolve(
+          new Response(JSON.stringify(makeSystemStatusBody()), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+        );
+      }),
+    );
+
+    renderConsole('/console?tracking=CC-EVID-001');
+
+    await waitFor(() => {
+      expect(
+        screen.getByText('Scan 3 was accepted and published. Tracking currently shows scan 2.'),
+      ).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh evidence' }));
+
+    await waitFor(() => {
+      expect(
+        screen.getByText('Evidence refresh failed — showing last successful observation'),
+      ).toBeInTheDocument();
+    });
+    expect(screen.getByText(/Last successful observation:/i)).toBeInTheDocument();
+    expect(screen.getByText(/Unavailable on refresh:/i)).toBeInTheDocument();
+    expect(
+      screen.getByText('Scan 3 was accepted and published. Tracking currently shows scan 2.'),
+    ).toBeInTheDocument();
+  });
+
+  it('flags partial Redis unavailability without coercing null values to zero', async () => {
+    const partial = makeEvidenceFixture({
+      redis_consumer_group: {
+        scope: 'consumer_group_wide',
+        status: 'unavailable',
+        stream: 'causalchain:shipments:v1',
+        consumer_group: 'tracking-projector-v1',
+        pending_entries: null,
+        lag: null,
+        consumers: null,
+        error: 'timeout',
+      },
+    });
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((input: string | URL) => {
+        const url = String(input);
+        if (url.includes('/evidence')) {
+          return Promise.resolve(
+            new Response(JSON.stringify(partial), {
+              status: 200,
+              headers: { 'Content-Type': 'application/json' },
+            }),
+          );
+        }
+        return Promise.resolve(
+          new Response(JSON.stringify(makeSystemStatusBody()), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+        );
+      }),
+    );
+
+    renderConsole('/console?tracking=CC-EVID-001');
+
+    await waitFor(() => {
+      expect(screen.getByText('Partial evidence unavailable')).toBeInTheDocument();
+    });
+    expect(screen.getByText(/Redis consumer-group metrics \(timeout\)/i)).toBeInTheDocument();
   });
 });
