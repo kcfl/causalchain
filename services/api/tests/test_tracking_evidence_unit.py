@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime
 from uuid import uuid4
 
@@ -324,3 +325,184 @@ async def test_evidence_redis_failure_keeps_pg_evidence_and_redacts(
     assert ev.redis_consumer_group.error == expected_err
     assert ev.redis_consumer_group.pending_entries is None
     assert ev.redis_consumer_group.lag is None
+
+
+def _make_evidence_repo(
+    *,
+    tracking_id: str,
+    accepted_seq: int,
+    accepted_event_id: object,
+    projected_seq: int,
+    projected_event_id: object,
+    redis_client: object,
+) -> TrackingEvidenceRepository:
+    t0 = datetime(2026, 12, 21, 5, 40, 0, tzinfo=UTC)
+    t1 = datetime(2026, 12, 21, 5, 40, 1, tzinfo=UTC)
+    t2 = datetime(2026, 12, 21, 5, 40, 2, tzinfo=UTC)
+    sid = uuid4()
+    corr = uuid4()
+
+    class _Tx:
+        async def __aenter__(self) -> _Tx:
+            return self
+
+        async def __aexit__(self, *_args: object) -> bool:
+            return False
+
+    class _Conn:
+        def transaction(self, **_kwargs: object) -> _Tx:
+            return _Tx()
+
+        async def fetchrow(self, sql: str, *_args: object, **_kwargs: object):
+            if "FROM shipments" in sql:
+                return {"id": sid, "tracking_id": tracking_id}
+            if "FROM shipment_events" in sql:
+                return {
+                    "event_id": accepted_event_id,
+                    "sequence": accepted_seq,
+                    "event_type": "PICKED_UP",
+                    "facility_id": "DEL",
+                    "correlation_id": corr,
+                    "occurred_at": t0,
+                    "ingested_at": t1,
+                    "outbox_id": uuid4(),
+                    "outbox_status": "PUBLISHED",
+                    "outbox_created_at": t1,
+                    "outbox_published_at": t2,
+                    "outbox_attempt_count": 1,
+                    "outbox_stream_message_id": "1734759602000-0",
+                    "outbox_last_error": None,
+                }
+            if "FROM tracking_projections" in sql:
+                return {"last_sequence": projected_seq}
+            if "FROM tracking_events" in sql:
+                return {
+                    "event_id": projected_event_id,
+                    "sequence": projected_seq,
+                    "event_type": "PICKED_UP",
+                    "facility_id": "DEL",
+                    "correlation_id": corr,
+                    "occurred_at": t0,
+                    "ingested_at": t1,
+                    "projected_at": t2,
+                }
+            return None
+
+    class _Acquire:
+        async def __aenter__(self) -> _Conn:
+            return _Conn()
+
+        async def __aexit__(self, *_args: object) -> bool:
+            return False
+
+    class _Pool:
+        def acquire(self, timeout: float) -> _Acquire:
+            _ = timeout
+            return _Acquire()
+
+    class _Deps:
+        async def get_pg_pool(self) -> _Pool:
+            return _Pool()
+
+        async def get_redis_client(self) -> object:
+            return redis_client
+
+    return TrackingEvidenceRepository(
+        _Deps(),  # type: ignore[arg-type]
+        timeout_seconds=2.0,
+        stream_name="causalchain:shipments:v1",
+        consumer_group="tracking-projector-v1",
+    )
+
+
+async def test_evidence_repository_equal_sequence_same_event_reports_caught_up() -> None:
+    eid = uuid4()
+
+    class _RedisOk:
+        async def xinfo_groups(self, _stream: str):
+            return [
+                {
+                    b"name": b"tracking-projector-v1",
+                    b"pending": 0,
+                    b"lag": 0,
+                    b"consumers": 1,
+                }
+            ]
+
+    repo = _make_evidence_repo(
+        tracking_id="CC-MATCH-001",
+        accepted_seq=2,
+        accepted_event_id=eid,
+        projected_seq=2,
+        projected_event_id=eid,
+        redis_client=_RedisOk(),
+    )
+    app = create_app(settings=Settings(), tracking_evidence_reader=repo)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        resp = await client.get("/api/v1/tracking/CC-MATCH-001/evidence")
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["accepted"]["event_id"] == str(eid)
+    assert body["projection"]["event_id"] == str(eid)
+    assert body["comparison"] == {
+        "accepted_sequence": 2,
+        "projected_sequence": 2,
+        "projection_lag_events": 0,
+        "projection_caught_up": True,
+    }
+
+
+@pytest.mark.parametrize(
+    ("accepted_seq", "projected_seq", "same_event", "expected_reason"),
+    [
+        (2, 3, False, "projected_ahead_of_accepted"),
+        (2, 2, False, "event_id_mismatch"),
+    ],
+)
+async def test_evidence_repository_rejects_contradictory_projection_with_sanitized_503(
+    accepted_seq: int,
+    projected_seq: int,
+    same_event: bool,
+    expected_reason: str,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    accepted_eid = uuid4()
+    projected_eid = accepted_eid if same_event else uuid4()
+    redis_called = False
+
+    class _RedisSpy:
+        async def xinfo_groups(self, _stream: str):
+            nonlocal redis_called
+            redis_called = True
+            return []
+
+    repo = _make_evidence_repo(
+        tracking_id="CC-BAD-001",
+        accepted_seq=accepted_seq,
+        accepted_event_id=accepted_eid,
+        projected_seq=projected_seq,
+        projected_event_id=projected_eid,
+        redis_client=_RedisSpy(),
+    )
+    app = create_app(settings=Settings(), tracking_evidence_reader=repo)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        resp = await client.get("/api/v1/tracking/CC-BAD-001/evidence")
+
+    assert resp.status_code == 503
+    assert resp.json() == {
+        "detail": "Tracking evidence is temporarily unavailable.",
+        "error_code": "DATABASE_UNAVAILABLE",
+    }
+    assert str(accepted_eid) not in resp.text
+    assert str(projected_eid) not in resp.text
+    assert "Traceback" not in resp.text
+    assert redis_called is False
+    out_lines = [line for line in capsys.readouterr().out.splitlines() if line.strip()]
+    events = [json.loads(line) for line in out_lines if line.startswith("{")]
+    assert any(
+        entry.get("event") == "evidence_projection_inconsistent"
+        and entry.get("reason") == expected_reason
+        and entry.get("tracking_id") == "CC-BAD-001"
+        for entry in events
+    )

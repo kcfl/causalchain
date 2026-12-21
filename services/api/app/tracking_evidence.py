@@ -320,13 +320,28 @@ class TrackingEvidenceRepository:
         projected_seq = projection.sequence if projection is not None else None
         lag_events: int | None = None
         caught_up: bool | None = None
-        if accepted_seq is not None:
-            if projected_seq is None:
-                lag_events = accepted_seq
+        if accepted is not None:
+            if projection is None:
+                lag_events = accepted.sequence
                 caught_up = False
+            elif projection.sequence > accepted.sequence:
+                logger.error(
+                    "evidence_projection_inconsistent",
+                    extra={"tracking_id": tracking_id, "reason": "projected_ahead_of_accepted"},
+                )
+                raise TrackingUnavailableError("unavailable")
+            elif projection.sequence == accepted.sequence:
+                if projection.event_id != accepted.event_id:
+                    logger.error(
+                        "evidence_projection_inconsistent",
+                        extra={"tracking_id": tracking_id, "reason": "event_id_mismatch"},
+                    )
+                    raise TrackingUnavailableError("unavailable")
+                lag_events = 0
+                caught_up = True
             else:
-                lag_events = max(0, accepted_seq - projected_seq)
-                caught_up = projected_seq >= accepted_seq
+                lag_events = accepted.sequence - projection.sequence
+                caught_up = False
 
         redis_group = await self._read_redis_group()
 

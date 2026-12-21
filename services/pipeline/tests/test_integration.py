@@ -388,6 +388,8 @@ def test_d_redis_outage_retains_outbox_and_recovers() -> None:
 
     _wait_service_ready("outbox-publisher", 9101)
     _wait_service_ready("tracking-worker", 9102)
+    resp = _wait_tracking(tid, expected_status_code=200, min_sequence=2, timeout_s=30.0)
+    assert [e["sequence"] for e in resp.json()["events"]] == [1, 2]
 
 
 def test_e_publisher_crash_window_recovers_without_duplicates() -> None:

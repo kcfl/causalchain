@@ -7,9 +7,11 @@ Preserves the existing customer tracking contract (`GET /api/v1/tracking/{tracki
 ## Design Rules
 
 - **Consistent PostgreSQL snapshot**: Reads `shipments`, latest accepted `shipment_events` + `shipment_outbox` (`LEFT JOIN`), `tracking_projections`, and matching `tracking_events` inside one `REPEATABLE READ` `readonly=True` transaction.
+- **Observation timestamp boundary**: `observed_at` records response assembly after both the PostgreSQL and Redis reads complete. Only the PostgreSQL reads share the `REPEATABLE READ` transaction snapshot; the Redis `XINFO GROUPS` read runs after that transaction closes.
+- **Consistency guard**: If the projected sequence exceeds the latest accepted sequence, or equal sequences have different `event_id` values, the endpoint logs a sanitized inconsistency error and returns HTTP `503` (`DATABASE_UNAVAILABLE`). `comparison.projection_caught_up` is `true` only when both `sequence` and `event_id` match.
 - **Explicit missing observations**: Missing `accepted`, `accepted.outbox`, `outbox.published_at`, `projection`, or Redis measurements are returned as `null` (with `redis_consumer_group.status = "unavailable"` and a sanitized `error` code). Values are never fabricated or defaulted to `0`.
 - **Cross-stage linkage**: Reuses authoritative `shipment_id`, `event_id`, and `correlation_id` across `accepted` and `projection` records so an operator can connect ingestion, outbox, stream, and projection records.
-- **Group-wide Redis scope**: `redis_consumer_group` reports `XINFO GROUPS` measurements scoped explicitly to `"scope": "consumer_group_wide"`. A `pending_entries: 0` or `lag: 0` value alone **cannot** establish that this specific shipment was processed; `comparison.projection_caught_up` is derived solely from shipment-level PostgreSQL sequences (`projected_sequence == accepted_sequence`).
+- **Group-wide Redis scope**: `redis_consumer_group` reports `XINFO GROUPS` measurements scoped explicitly to `"scope": "consumer_group_wide"`. A `pending_entries: 0` or `lag: 0` value alone **cannot** establish that this specific shipment was processed; `comparison.projection_caught_up` is derived solely from shipment-level PostgreSQL records (`projected_sequence == accepted_sequence` and matching `event_id`).
 
 ## HTTP Status Codes
 
