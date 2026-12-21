@@ -481,7 +481,7 @@ export async function runInvestigation(
     },
   };
 
-  const timeoutMs = options?.timeoutMs ?? 35000;
+  const timeoutMs = options?.timeoutMs ?? 70000;
   const controller = new AbortController();
   let timedOut = false;
   let callerAborted = false;
