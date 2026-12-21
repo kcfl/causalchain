@@ -62,6 +62,8 @@ services:
       CAUSALCHAIN_POSTGRES_USER: ${API_DB_USER:-api_readonly}
       CAUSALCHAIN_POSTGRES_PASSWORD: ${API_DB_PASSWORD:-api_readonly_local_dev}
       CAUSALCHAIN_REDIS_URL: ${CAUSALCHAIN_REDIS_URL:-redis://redis:6379/0}
+      CAUSALCHAIN_STREAM_NAME: ${PIPELINE_STREAM_NAME:-causalchain:shipments:v1}
+      CAUSALCHAIN_CONSUMER_GROUP: ${PIPELINE_CONSUMER_GROUP:-tracking-projector-v1}
     ports:
       - "127.0.0.1:${API_PORT:-8000}:8000"
     depends_on:

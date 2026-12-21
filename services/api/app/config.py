@@ -36,6 +36,8 @@ class Settings(BaseSettings):
     dependency_timeout_seconds: float = Field(default=2.0, gt=0.0, le=30.0)
     db_pool_min_size: int = Field(default=0, ge=0, le=20)
     db_pool_max_size: int = Field(default=5, ge=1, le=50)
+    stream_name: str = "causalchain:shipments:v1"
+    consumer_group: str = "tracking-projector-v1"
 
     @model_validator(mode="after")
     def _validate_pool_bounds(self) -> "Settings":

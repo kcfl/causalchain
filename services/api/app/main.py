@@ -32,6 +32,11 @@ from app.tracking import (
     TrackingUnavailableError,
     validate_tracking_id,
 )
+from app.tracking_evidence import (
+    TrackingEvidenceReader,
+    TrackingEvidenceRepository,
+    TrackingEvidenceResponse,
+)
 
 _RESERVED_LOG_ATTRS = frozenset(logging.makeLogRecord({}).__dict__.keys())
 
@@ -75,6 +80,10 @@ def get_tracking_reader(request: Request) -> TrackingReader:
     return request.app.state.tracking_reader
 
 
+def get_tracking_evidence_reader(request: Request) -> TrackingEvidenceReader:
+    return request.app.state.tracking_evidence_reader
+
+
 def _is_ready(deps: DependenciesStatus) -> bool:
     return deps.postgres.status == "healthy" and deps.redis.status == "healthy"
 
@@ -109,12 +118,19 @@ def create_app(
     settings: Settings | None = None,
     dependencies: DependencyManager | None = None,
     tracking_reader: TrackingReader | None = None,
+    tracking_evidence_reader: TrackingEvidenceReader | None = None,
 ) -> FastAPI:
     cfg = settings or _load_settings()
     _configure_logging(cfg.log_level)
     logger = logging.getLogger("causalchain.api")
     dep_manager = dependencies or DependencyManager(cfg)
     reader = tracking_reader or TrackingRepository(dep_manager, cfg.dependency_timeout_seconds)
+    evidence_reader = tracking_evidence_reader or TrackingEvidenceRepository(
+        dep_manager,
+        timeout_seconds=cfg.dependency_timeout_seconds,
+        stream_name=cfg.stream_name,
+        consumer_group=cfg.consumer_group,
+    )
     owns_dependencies = dependencies is None
 
     @asynccontextmanager
@@ -139,6 +155,7 @@ def create_app(
     application.state.settings = cfg
     application.state.dependencies = dep_manager
     application.state.tracking_reader = reader
+    application.state.tracking_evidence_reader = evidence_reader
     application.state.started_at = time.monotonic()
 
     @application.get("/health/live", response_model=LiveResponse, tags=["health"])
@@ -226,6 +243,57 @@ def create_app(
             return JSONResponse(
                 status_code=status.HTTP_202_ACCEPTED,
                 content=result.model_dump(mode="json"),
+            )
+        return JSONResponse(
+            status_code=status.HTTP_200_OK,
+            content=result.model_dump(mode="json"),
+        )
+
+    @application.get(
+        "/api/v1/tracking/{tracking_id}/evidence",
+        response_model=TrackingEvidenceResponse,
+        responses={
+            status.HTTP_404_NOT_FOUND: {"model": ErrorResponse},
+            status.HTTP_422_UNPROCESSABLE_ENTITY: {"model": ErrorResponse},
+            status.HTTP_503_SERVICE_UNAVAILABLE: {"model": ErrorResponse},
+        },
+        tags=["tracking"],
+        description=(
+            "Read-only operator evidence connecting accepted ingestion, outbox state, "
+            "latest tracking projection, and group-wide Redis Streams metrics. "
+            "Redis pending/lag counts are consumer-group-wide measurements; "
+            "a zero pending count alone never proves a specific shipment was processed."
+        ),
+    )
+    async def get_tracking_evidence(
+        tracking_id: str,
+        evidence_dep: TrackingEvidenceReader = Depends(get_tracking_evidence_reader),
+    ) -> JSONResponse:
+        try:
+            cleaned = validate_tracking_id(tracking_id)
+        except ValueError as exc:
+            return JSONResponse(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                content=ErrorResponse(detail=str(exc), error_code="INVALID_INPUT").model_dump(),
+            )
+        try:
+            result = await evidence_dep.get_evidence(cleaned)
+        except TrackingUnavailableError as exc:
+            code = "DATABASE_TIMEOUT" if str(exc) == "timeout" else "DATABASE_UNAVAILABLE"
+            return JSONResponse(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                content=ErrorResponse(
+                    detail="Tracking evidence is temporarily unavailable.",
+                    error_code=code,
+                ).model_dump(),
+            )
+        if result is None:
+            return JSONResponse(
+                status_code=status.HTTP_404_NOT_FOUND,
+                content=ErrorResponse(
+                    detail="Shipment not found.",
+                    error_code="NOT_FOUND",
+                ).model_dump(),
             )
         return JSONResponse(
             status_code=status.HTTP_200_OK,
