@@ -163,8 +163,7 @@ Before returning HTTP `200`, the service programmatically enforces:
 | Status | `error_code` | Meaning |
 | --- | --- | --- |
 | `422` | `INVALID_INPUT` | Malformed request or invalid `tracking_id` |
-| `502` | `INVALID_MODEL_OUTPUT` | Model response failed schema, citation, or evidence-consistency validation |
+| `502` | `INVALID_MODEL_OUTPUT` | Model response failed tool, schema, citation, or evidence-consistency validation |
 | `503` | `MODEL_UNAVAILABLE` | LLM endpoint not configured, timed out, or unreachable |
-| `503` | `EVIDENCE_INVALID` | Evidence response violated the expected contract (sanitized) |
 
-*(Note: an upstream `404` or `503` from the evidence API itself is captured as an `EvidenceRecord` with `status: "not_found"` or `"unavailable"` so the investigation returns HTTP `200` with `outcome: "insufficient_evidence"` and preserved uncertainty.)*
+*(Note: an upstream `404`, `503`, timeout, unreachable error, or malformed `200` from the evidence API itself is captured as an `EvidenceRecord` with `status: "not_found"` or `"unavailable"` — e.g. `INVALID_RESPONSE` — so the investigation returns HTTP `200` with `outcome: "insufficient_evidence"` and preserved uncertainty.)*

@@ -13,7 +13,7 @@ CausalChain is an autonomous, **read-only** incident investigation framework for
 | **Outbox Publisher & Tracking Worker (`services/pipeline`)** | Separate `outbox-publisher` (claims `shipment_outbox`, publishes to Redis Streams, reconciles missing entries) and `tracking-worker` (consumer group `tracking-projector-v1`, idempotent gap-buffered projections) | **Implemented** |
 | **Independent Observability** | Prometheus metrics, structured logs, and traces outside the investigator | *Planned (not implemented)* |
 | **Read-Only Investigation Gateway** | Potential Rust + Axum boundary enforcing strict read-only queries | *Planned (not implemented)* |
-| **AI Investigation Engine** | Provider-independent agent gathering evidence, testing hypotheses, preparing human approval packages | *Planned (not implemented)* |
+| **AI Investigation Engine** | Read-only single-tool investigator (`services/investigator`, `POST /api/v1/investigations`, zero DB/Redis credentials, calls merged `/evidence` API) | **Implemented (fixture-verified; live model-backed run pending LLM config)** |
 | **Dashboard** | Web UI for inspecting investigations, causal graphs, and approval packages | *Planned (not implemented)* |
 | **Isolated Fault Simulator** | Separate harness for reproducing controlled failures against the demo platform | *Planned (not implemented)* |
 

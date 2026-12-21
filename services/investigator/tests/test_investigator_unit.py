@@ -1,0 +1,651 @@
+"""Fixture-based unit and HTTP tests for services/investigator.
+
+All model and evidence API responses in this file are deterministic local fixtures
+(via httpx.MockTransport) — they do NOT represent a live model-backed run.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+from datetime import UTC, datetime
+from typing import Any
+from uuid import uuid4
+
+import httpx
+import pytest
+from pydantic import ValidationError
+
+from app.config import Settings
+from app.evidence_tool import TrackingEvidenceTool
+from app.investigator import TrackingInvestigator
+from app.llm_client import ChatCompletionsClient, InvalidModelOutputError, ModelUnavailableError
+from app.main import create_app
+from app.schemas import (
+    InvestigationRequest,
+    StaleTrackingAlert,
+    has_unsupported_stopped_worker_claim,
+)
+
+
+def _evidence_payload(
+    tracking_id: str = "CC-DEMO-001",
+    *,
+    accepted_seq: int | None = 3,
+    outbox_status: str | None = "PUBLISHED",
+    last_error: str | None = None,
+    projected_seq: int | None = 2,
+    same_event: bool = False,
+    redis_status: str = "available",
+    redis_error: str | None = None,
+    consumers: int | None = 1,
+    pending_entries: int | None = 0,
+    lag: int | None = 1,
+    occurred_at: str = "2026-12-22T00:40:00Z",
+) -> dict[str, Any]:
+    eid_acc = str(uuid4())
+    eid_proj = eid_acc if same_event else str(uuid4())
+    corr = str(uuid4())
+    accepted = None
+    if accepted_seq is not None:
+        outbox = None
+        if outbox_status is not None:
+            outbox = {
+                "outbox_id": str(uuid4()),
+                "status": outbox_status,
+                "created_at": "2026-12-22T00:40:01Z",
+                "published_at": "2026-12-22T00:40:02Z" if outbox_status == "PUBLISHED" else None,
+                "attempt_count": 1 if outbox_status != "PENDING" else 0,
+                "stream_message_id": "1734828002000-0" if outbox_status == "PUBLISHED" else None,
+                "last_error": last_error,
+            }
+        accepted = {
+            "event_id": eid_acc,
+            "sequence": accepted_seq,
+            "event_type": "IN_TRANSIT",
+            "facility_id": "BLR",
+            "correlation_id": corr,
+            "occurred_at": occurred_at,
+            "ingested_at": "2026-12-22T00:40:01Z",
+            "outbox": outbox,
+        }
+    projection = None
+    if projected_seq is not None:
+        projection = {
+            "event_id": eid_proj,
+            "sequence": projected_seq,
+            "event_type": "IN_TRANSIT" if same_event else "PICKED_UP",
+            "facility_id": "BLR" if same_event else "DEL",
+            "correlation_id": corr,
+            "occurred_at": occurred_at,
+            "ingested_at": "2026-12-22T00:35:01Z",
+            "projected_at": "2026-12-22T00:35:02Z",
+        }
+    caught_up: bool | None = None
+    lag_events: int | None = None
+    if accepted_seq is not None:
+        if projected_seq is None:
+            caught_up = False
+            lag_events = accepted_seq
+        else:
+            caught_up = projected_seq == accepted_seq and same_event
+            lag_events = max(0, accepted_seq - projected_seq)
+    return {
+        "tracking_id": tracking_id,
+        "shipment_id": str(uuid4()),
+        "observed_at": "2026-12-22T00:45:00Z",
+        "accepted": accepted,
+        "projection": projection,
+        "comparison": {
+            "accepted_sequence": accepted_seq,
+            "projected_sequence": projected_seq,
+            "projection_lag_events": lag_events,
+            "projection_caught_up": caught_up,
+        },
+        "redis_consumer_group": {
+            "scope": "consumer_group_wide",
+            "status": redis_status,
+            "stream": "causalchain:shipments:v1",
+            "consumer_group": "tracking-projector-v1",
+            "pending_entries": pending_entries if redis_status == "available" else None,
+            "lag": lag if redis_status == "available" else None,
+            "consumers": consumers if redis_status == "available" else None,
+            "error": redis_error if redis_status == "unavailable" else None,
+        },
+    }
+
+
+def _draft_json(
+    *,
+    outcome: str,
+    stage: str,
+    statement: str = "Observed state based strictly on collected evidence.",
+    certainty: str = "observed",
+    evidence_refs: list[str] | None = None,
+    read_only: bool = True,
+    uncertainty_notes: list[str] | None = None,
+) -> dict[str, Any]:
+    refs = evidence_refs if evidence_refs is not None else ["ev-1"]
+    return {
+        "outcome": outcome,
+        "last_observed_stage": stage,
+        "findings": [
+            {
+                "id": "f-1",
+                "statement": statement,
+                "certainty": certainty,
+                "evidence_refs": refs,
+                "field_paths": ["comparison.projection_caught_up"],
+            }
+        ],
+        "alternative_explanations": [
+            {
+                "id": "alt-1",
+                "explanation": "Additional runtime evidence outside this API may explain it.",
+                "why_not_proven": "Evidence API omits direct worker or scanner logs.",
+                "evidence_refs": refs,
+                "required_evidence": "Direct service health checks and structured logs.",
+            }
+        ],
+        "uncertainty_notes": uncertainty_notes or [],
+        "next_check": {
+            "action": "Inspect relevant service health and structured logs (read-only).",
+            "rationale": "Confirm conditions beyond the evidence snapshot.",
+            "evidence_refs": refs,
+            "read_only": read_only,
+        },
+    }
+
+
+def _make_mock_llm_transport(
+    final_draft: dict[str, Any] | str,
+    *,
+    tracking_id: str = "CC-DEMO-001",
+    tool_name: str = "get_tracking_evidence",
+    skip_tool_call: bool = False,
+    captured_requests: list[dict[str, Any]] | None = None,
+    captured_headers: list[dict[str, str]] | None = None,
+    http_status: int = 200,
+) -> httpx.MockTransport:
+    turn = 0
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal turn
+        turn += 1
+        if captured_headers is not None:
+            captured_headers.append(dict(request.headers))
+        body = json.loads(request.content.decode("utf-8"))
+        if captured_requests is not None:
+            captured_requests.append(body)
+        if http_status != 200:
+            return httpx.Response(http_status, json={"error": "secret_provider_detail"})
+        if turn == 1 and not skip_tool_call:
+            return httpx.Response(
+                200,
+                json={
+                    "choices": [
+                        {
+                            "message": {
+                                "role": "assistant",
+                                "content": None,
+                                "tool_calls": [
+                                    {
+                                        "id": "call-1",
+                                        "type": "function",
+                                        "function": {
+                                            "name": tool_name,
+                                            "arguments": json.dumps({"tracking_id": tracking_id}),
+                                        },
+                                    }
+                                ],
+                            }
+                        }
+                    ]
+                },
+            )
+        content = final_draft if isinstance(final_draft, str) else json.dumps(final_draft)
+        return httpx.Response(
+            200,
+            json={"choices": [{"message": {"role": "assistant", "content": content}}]},
+        )
+
+    return httpx.MockTransport(handler)
+
+
+def _make_mock_evidence_transport(
+    status_code: int,
+    payload: dict[str, Any] | str,
+    *,
+    captured_urls: list[str] | None = None,
+) -> httpx.MockTransport:
+    async def handler(request: httpx.Request) -> httpx.Response:
+        if captured_urls is not None:
+            captured_urls.append(str(request.url))
+        if request.url.path == "/health/live":
+            return httpx.Response(200, json={"status": "alive"})
+        if isinstance(payload, str):
+            return httpx.Response(status_code, text=payload)
+        return httpx.Response(status_code, json=payload)
+
+    return httpx.MockTransport(handler)
+
+
+def _request(tracking_id: str = "CC-DEMO-001") -> InvestigationRequest:
+    return InvestigationRequest(
+        tracking_id=tracking_id,
+        alert=StaleTrackingAlert(
+            alert_id="alert-001",
+            summary="Tracking has not advanced past sequence 2.",
+            source="tracking-monitor",
+            triggered_at=datetime(2026, 12, 22, 0, 50, tzinfo=UTC),
+            last_seen_sequence=2,
+            expected_max_age_seconds=900,
+        ),
+    )
+
+
+@pytest.mark.parametrize(
+    ("ev_kwargs", "expected_outcome", "expected_stage", "statement", "expect_note_substr"),
+    [
+        (
+            {"accepted_seq": 2, "outbox_status": "PENDING", "projected_seq": 1},
+            "awaiting_publication",
+            "outbox_pending",
+            "Scan 2 is accepted and its outbox row is PENDING while projection is at scan 1.",
+            None,
+        ),
+        (
+            {
+                "accepted_seq": 3,
+                "outbox_status": "FAILED",
+                "last_error": "redis_oom",
+                "projected_seq": 2,
+            },
+            "publication_failed",
+            "outbox_failed",
+            "Scan 3 publication failed (redis_oom) while projection remains at scan 2.",
+            None,
+        ),
+        (
+            {"accepted_seq": 3, "outbox_status": "PUBLISHED", "projected_seq": 2, "consumers": 0},
+            "published_projection_trailing",
+            "outbox_published",
+            "Scan 3 was accepted and published; projection trails at scan 2.",
+            "stopped worker",
+        ),
+        (
+            {
+                "accepted_seq": 3,
+                "outbox_status": "PUBLISHED",
+                "projected_seq": 3,
+                "same_event": True,
+                "lag": 0,
+                "occurred_at": "2020-01-15T10:00:00Z",
+            },
+            "caught_up",
+            "projected",
+            "Projection matches accepted scan 3 despite an older event timestamp.",
+            None,
+        ),
+        (
+            {
+                "accepted_seq": 3,
+                "outbox_status": "PUBLISHED",
+                "projected_seq": 2,
+                "redis_status": "unavailable",
+                "redis_error": "timeout",
+            },
+            "published_projection_trailing",
+            "outbox_published",
+            "Scan 3 is published and projection trails at scan 2; Redis metrics are unavailable.",
+            "unavailable (timeout)",
+        ),
+        (
+            {"accepted_seq": None, "outbox_status": None, "projected_seq": None},
+            "insufficient_evidence",
+            "none",
+            "Latest accepted scan evidence is missing; outcome cannot be confirmed.",
+            "missing",
+        ),
+        (
+            {"accepted_seq": 2, "outbox_status": None, "projected_seq": 1},
+            "insufficient_evidence",
+            "accepted",
+            "Outbox publication evidence is missing for scan 2.",
+            "outbox",
+        ),
+    ],
+)
+async def test_workflow_distinguishes_all_outcomes_and_preserves_uncertainty(
+    ev_kwargs: dict[str, Any],
+    expected_outcome: str,
+    expected_stage: str,
+    statement: str,
+    expect_note_substr: str | None,
+) -> None:
+    captured_urls: list[str] = []
+    captured_llm_reqs: list[dict[str, Any]] = []
+    captured_headers: list[dict[str, str]] = []
+    tool = TrackingEvidenceTool(
+        "http://evidence.local",
+        transport=_make_mock_evidence_transport(
+            200, _evidence_payload("CC-DEMO-001", **ev_kwargs), captured_urls=captured_urls
+        ),
+    )
+    llm = ChatCompletionsClient(
+        provider="openai_compatible",
+        base_url="http://llm.local/v1",
+        model="fixture-model",
+        api_key="sk-test-secret-never-leak",
+        transport=_make_mock_llm_transport(
+            _draft_json(outcome=expected_outcome, stage=expected_stage, statement=statement),
+            captured_requests=captured_llm_reqs,
+            captured_headers=captured_headers,
+        ),
+    )
+    inv = TrackingInvestigator(evidence_tool=tool, llm_client=llm)
+    report = await inv.investigate(_request("CC-DEMO-001"))
+
+    assert report.outcome == expected_outcome
+    assert report.last_observed_stage == expected_stage
+    assert report.evidence[0].ref_id == "ev-1"
+    assert report.evidence[0].status == "available"
+    assert report.model.tool_calls[0].evidence_ref == "ev-1"
+    assert report.model.tool_calls[0].tool_name == "get_tracking_evidence"
+    assert report.safety.read_only_tools_only is True
+    assert report.safety.database_credentials_exposed_to_model is False
+    assert report.safety.automatic_remediation_performed is False
+    assert report.safety.allowed_tools == ["get_tracking_evidence"]
+    assert captured_urls == ["http://evidence.local/api/v1/tracking/CC-DEMO-001/evidence"]
+    assert [t["function"]["name"] for t in captured_llm_reqs[0]["tools"]] == [
+        "get_tracking_evidence"
+    ]
+    assert captured_headers[0]["authorization"] == "Bearer sk-test-secret-never-leak"
+    assert "sk-test-secret-never-leak" not in report.model_dump_json()
+    if expect_note_substr:
+        assert expect_note_substr in " ".join(report.uncertainty_notes).lower()
+
+
+@pytest.mark.parametrize(
+    ("status_code", "payload", "expected_status", "expected_code"),
+    [
+        (
+            404,
+            {"detail": "Shipment not found.", "error_code": "NOT_FOUND"},
+            "not_found",
+            "NOT_FOUND",
+        ),
+        (
+            503,
+            {
+                "detail": "Tracking evidence is temporarily unavailable.",
+                "error_code": "DATABASE_TIMEOUT",
+            },
+            "unavailable",
+            "DATABASE_TIMEOUT",
+        ),
+        (200, {"tracking_id": "WRONG-ID"}, "unavailable", "INVALID_RESPONSE"),
+    ],
+)
+async def test_evidence_api_failures_become_insufficient_evidence(
+    status_code: int,
+    payload: dict[str, Any],
+    expected_status: str,
+    expected_code: str,
+) -> None:
+    tool = TrackingEvidenceTool(
+        "http://evidence.local",
+        transport=_make_mock_evidence_transport(status_code, payload),
+    )
+    llm = ChatCompletionsClient(
+        provider="openai_compatible",
+        base_url="http://llm.local/v1",
+        model="fixture-model",
+        transport=_make_mock_llm_transport(
+            _draft_json(
+                outcome="insufficient_evidence",
+                stage="unknown",
+                statement="Evidence source did not provide a valid shipment snapshot.",
+                certainty="uncertain",
+            )
+        ),
+    )
+    report = await TrackingInvestigator(evidence_tool=tool, llm_client=llm).investigate(_request())
+    assert report.outcome == "insufficient_evidence"
+    assert report.last_observed_stage == "unknown"
+    assert report.evidence[0].status == expected_status
+    assert report.evidence[0].error_code == expected_code
+    assert report.evidence[0].data is None
+
+
+async def test_evidence_api_unreachable_preserves_uncertainty() -> None:
+    async def fail_connect(_request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("connection refused")
+
+    tool = TrackingEvidenceTool(
+        "http://evidence.local", transport=httpx.MockTransport(fail_connect)
+    )
+    llm = ChatCompletionsClient(
+        provider="openai_compatible",
+        base_url="http://llm.local/v1",
+        model="fixture-model",
+        transport=_make_mock_llm_transport(
+            _draft_json(
+                outcome="insufficient_evidence",
+                stage="unknown",
+                statement="Evidence API could not be reached.",
+                certainty="uncertain",
+            )
+        ),
+    )
+    report = await TrackingInvestigator(evidence_tool=tool, llm_client=llm).investigate(_request())
+    assert report.outcome == "insufficient_evidence"
+    assert report.evidence[0].error_code == "UPSTREAM_UNREACHABLE"
+
+
+@pytest.mark.parametrize(
+    ("llm_kwargs", "draft"),
+    [
+        # Skipped calling get_tracking_evidence entirely.
+        (
+            {"skip_tool_call": True},
+            _draft_json(outcome="caught_up", stage="projected"),
+        ),
+        # Tried invoking a disallowed write/SQL tool.
+        (
+            {"tool_name": "run_sql"},
+            _draft_json(outcome="caught_up", stage="projected"),
+        ),
+        # Tried probing a different tracking_id than requested.
+        (
+            {"tracking_id": "CC-OTHER-999"},
+            _draft_json(outcome="caught_up", stage="projected"),
+        ),
+        # Hallucinated evidence citation ref.
+        (
+            {},
+            _draft_json(
+                outcome="published_projection_trailing",
+                stage="outbox_published",
+                evidence_refs=["ev-99"],
+            ),
+        ),
+        # Misclassified trailing scan as caught_up.
+        (
+            {},
+            _draft_json(outcome="caught_up", stage="projected"),
+        ),
+        # Positive stopped-worker assertion without direct worker liveness evidence.
+        (
+            {},
+            _draft_json(
+                outcome="published_projection_trailing",
+                stage="outbox_published",
+                statement="The tracking worker is stopped and caused the lag.",
+            ),
+        ),
+        # Attempted to mark next_check as non-read-only.
+        (
+            {},
+            _draft_json(
+                outcome="published_projection_trailing",
+                stage="outbox_published",
+                read_only=False,
+            ),
+        ),
+        # Invalid JSON from model.
+        ({}, "not json"),
+    ],
+)
+async def test_workflow_rejects_ungrounded_or_unsafe_model_outputs(
+    llm_kwargs: dict[str, Any],
+    draft: dict[str, Any] | str,
+) -> None:
+    tool = TrackingEvidenceTool(
+        "http://evidence.local",
+        transport=_make_mock_evidence_transport(200, _evidence_payload("CC-DEMO-001")),
+    )
+    llm = ChatCompletionsClient(
+        provider="openai_compatible",
+        base_url="http://llm.local/v1",
+        model="fixture-model",
+        transport=_make_mock_llm_transport(draft, **llm_kwargs),
+    )
+    inv = TrackingInvestigator(evidence_tool=tool, llm_client=llm)
+    with pytest.raises(InvalidModelOutputError):
+        await inv.investigate(_request("CC-DEMO-001"))
+
+
+def test_stopped_worker_claim_guard_allows_hedged_uncertainty() -> None:
+    assert has_unsupported_stopped_worker_claim("The tracking worker is stopped.") is True
+    assert has_unsupported_stopped_worker_claim("Lag was caused by a stopped worker.") is True
+    assert (
+        has_unsupported_stopped_worker_claim(
+            "No direct worker liveness observation is available; "
+            "a stopped worker cannot be confirmed."
+        )
+        is False
+    )
+    assert (
+        has_unsupported_stopped_worker_claim(
+            "This endpoint does not prove whether the worker is stopped."
+        )
+        is False
+    )
+
+
+async def test_http_endpoints_and_error_sanitization() -> None:
+    secret = "sk-super-secret-token-xyz"
+    tool = TrackingEvidenceTool(
+        "http://evidence.local",
+        transport=_make_mock_evidence_transport(200, _evidence_payload("CC-DEMO-001")),
+    )
+    llm_ok = ChatCompletionsClient(
+        provider="openai_compatible",
+        base_url="http://llm.local/v1",
+        model="fixture-model",
+        api_key=secret,
+        transport=_make_mock_llm_transport(
+            _draft_json(
+                outcome="published_projection_trailing",
+                stage="outbox_published",
+                statement="Scan 3 is published while tracking remains at scan 2.",
+            )
+        ),
+    )
+    app = create_app(
+        settings=Settings(
+            llm_base_url="http://llm.local/v1",
+            llm_model="fixture-model",
+            llm_api_key=secret,
+        ),
+        evidence_tool=tool,
+        llm_client=llm_ok,
+    )
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        assert (await client.get("/health/live")).status_code == 200
+        ready = await client.get("/health/ready")
+        assert ready.status_code == 200
+        assert ready.json() == {
+            "status": "ready",
+            "evidence_api": "healthy",
+            "llm_configured": True,
+        }
+
+        r200 = await client.post("/api/v1/investigations", json=_request().model_dump(mode="json"))
+        assert r200.status_code == 200
+        assert r200.json()["outcome"] == "published_projection_trailing"
+        assert secret not in r200.text
+
+        bad = _request().model_dump(mode="json")
+        bad["tracking_id"] = "bad/../../id"
+        assert (await client.post("/api/v1/investigations", json=bad)).status_code == 422
+
+    # Unconfigured model returns 503 MODEL_UNAVAILABLE without fabricating a diagnosis.
+    app_no_llm = create_app(settings=Settings(), evidence_tool=tool)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app_no_llm), base_url="http://test"
+    ) as client:
+        ready_no_llm = await client.get("/health/ready")
+        assert ready_no_llm.status_code == 503
+        assert ready_no_llm.json()["llm_configured"] is False
+        r503 = await client.post("/api/v1/investigations", json=_request().model_dump(mode="json"))
+        assert r503.status_code == 503
+        assert r503.json()["error_code"] == "MODEL_UNAVAILABLE"
+
+    # Upstream LLM HTTP 401/500 is sanitized into 503 without leaking provider body or secret.
+    llm_fail = ChatCompletionsClient(
+        provider="openai_compatible",
+        base_url="http://llm.local/v1",
+        model="fixture-model",
+        api_key=secret,
+        transport=_make_mock_llm_transport({}, http_status=401),
+    )
+    app_llm_fail = create_app(settings=Settings(), evidence_tool=tool, llm_client=llm_fail)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app_llm_fail), base_url="http://test"
+    ) as client:
+        r_fail = await client.post(
+            "/api/v1/investigations", json=_request().model_dump(mode="json")
+        )
+        assert r_fail.status_code == 503
+        assert secret not in r_fail.text
+        assert "secret_provider_detail" not in r_fail.text
+
+    op = app.openapi()["paths"]["/api/v1/investigations"]["post"]
+    assert {"200", "422", "502", "503"}.issubset(set(op["responses"].keys()))
+
+
+def test_settings_hide_credentials_and_reject_embedded_url_creds() -> None:
+    secret = "sk-never-show-this-key"
+    with pytest.raises(ValidationError) as exc_info:
+        Settings(llm_base_url=f"http://user:{secret}@llm.local/v1", llm_api_key=secret)
+    assert secret not in str(exc_info.value)
+    assert secret not in repr(exc_info.value)
+
+    env = os.environ.copy()
+    env["INVESTIGATOR_LLM_BASE_URL"] = f"ftp://user:{secret}@bad-host"
+    env["INVESTIGATOR_LLM_API_KEY"] = secret
+    proc = subprocess.run(
+        [sys.executable, "-c", "import app.main"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=15,
+    )
+    assert proc.returncode == 1
+    combined = proc.stdout + proc.stderr
+    assert "config_validation_failed" in combined
+    assert "Traceback" not in combined
+    assert secret not in combined
+
+
+async def test_llm_client_unconfigured_raises_sanitized_error() -> None:
+    client = ChatCompletionsClient(provider="openai_compatible", base_url="", model="")
+    with pytest.raises(ModelUnavailableError, match="not_configured"):
+        await client.complete([], [])
