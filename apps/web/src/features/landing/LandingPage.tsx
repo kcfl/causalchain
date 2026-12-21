@@ -180,6 +180,9 @@ export function LandingPage() {
           <a href="#how-it-works" className={styles.navLink}>
             How it works
           </a>
+          <Link to="/track" className={styles.navLink}>
+            Track shipment
+          </Link>
           <Link
             to="/console"
             className={styles.navCta}

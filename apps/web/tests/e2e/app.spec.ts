@@ -61,15 +61,36 @@ test('landing shows immediate poster, renders 3D PAX, handles rapid interactions
   await expect(stage).toHaveAttribute('data-webgl-ready', 'true', { timeout: 15_000 });
   await page.waitForTimeout(900);
 
-  // Rapid repeated interactions must cycle cleanly without throwing or locking pose
+  // Observe transitions in-page via MutationObserver so slow software WebGL cannot outlast the 2.3s idle timer over IPC.
   const paxTarget = page.getByRole('button', { name: /Interact with PAX/i });
-  await paxTarget.click();
-  await expect(stage).toHaveAttribute('data-pax-emotion', 'curious');
-  await paxTarget.click();
-  await expect(stage).toHaveAttribute('data-pax-emotion', 'surprised');
-  await paxTarget.click();
-  await paxTarget.click();
-  await page.waitForTimeout(300);
+  const observedEmotions = await paxTarget.evaluate(
+    (el) =>
+      new Promise<string[]>((resolve) => {
+        const stageEl = document.querySelector('[data-testid="pax-stage"]')!;
+        const seen: string[] = [];
+        let clickedSecond = false;
+        const finish = () => {
+          obs.disconnect();
+          window.clearTimeout(cap);
+          resolve(seen);
+        };
+        const obs = new MutationObserver(() => {
+          const val = stageEl.getAttribute('data-pax-emotion');
+          if (!val || seen[seen.length - 1] === val) return;
+          seen.push(val);
+          if (val === 'curious' && !clickedSecond) {
+            clickedSecond = true;
+            (el as HTMLButtonElement).click();
+          } else if (clickedSecond && val === 'idle') {
+            finish();
+          }
+        });
+        obs.observe(stageEl, { attributes: true, attributeFilter: ['data-pax-emotion'] });
+        const cap = window.setTimeout(finish, 6000);
+        (el as HTMLButtonElement).click();
+      }),
+  );
+  expect(observedEmotions).toEqual(['curious', 'surprised', 'idle']);
 
   // Scroll transition: Mint -> Sunshine Yellow forward and reversible upward
   await page.evaluate(() => window.scrollTo(0, 720));

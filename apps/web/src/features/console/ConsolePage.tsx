@@ -122,6 +122,9 @@ export function ConsolePage() {
           <Link to="/" className={styles.linkButton}>
             Overview
           </Link>
+          <Link to="/track" className={styles.linkButton}>
+            Track shipment
+          </Link>
           <button
             type="button"
             className={styles.refreshButton}
