@@ -276,6 +276,56 @@ services:
       retries: 5
       start_period: 10s
 
+  investigator:
+    build:
+      context: ./services/investigator
+      dockerfile: Dockerfile
+    environment:
+      INVESTIGATOR_APP_NAME: ${INVESTIGATOR_APP_NAME:-causalchain-investigator}
+      INVESTIGATOR_ENVIRONMENT: ${CAUSALCHAIN_ENVIRONMENT:-development}
+      INVESTIGATOR_LOG_LEVEL: ${INVESTIGATOR_LOG_LEVEL:-INFO}
+      INVESTIGATOR_EVIDENCE_API_URL: http://api:8000
+      INVESTIGATOR_EVIDENCE_TIMEOUT_SECONDS: ${INVESTIGATOR_EVIDENCE_TIMEOUT_SECONDS:-5.0}
+      INVESTIGATOR_TOTAL_TIMEOUT_SECONDS: ${INVESTIGATOR_TOTAL_TIMEOUT_SECONDS:-60.0}
+      INVESTIGATOR_LLM_PROVIDER: ${INVESTIGATOR_LLM_PROVIDER:-gemini}
+      INVESTIGATOR_LLM_BASE_URL: ${INVESTIGATOR_LLM_BASE_URL:-}
+      INVESTIGATOR_LLM_API_KEY: ${INVESTIGATOR_LLM_API_KEY:-}
+      INVESTIGATOR_LLM_MODEL: ${INVESTIGATOR_LLM_MODEL:-}
+      INVESTIGATOR_LLM_TIMEOUT_SECONDS: ${INVESTIGATOR_LLM_TIMEOUT_SECONDS:-60.0}
+      INVESTIGATOR_PRIMARY_TIMEOUT_SECONDS: ${INVESTIGATOR_PRIMARY_TIMEOUT_SECONDS:-20.0}
+      INVESTIGATOR_FALLBACK_LLM_PROVIDER: ${INVESTIGATOR_FALLBACK_LLM_PROVIDER:-nvidia_nemotron}
+      INVESTIGATOR_FALLBACK_LLM_BASE_URL: ${INVESTIGATOR_FALLBACK_LLM_BASE_URL:-}
+      INVESTIGATOR_FALLBACK_LLM_API_KEY: ${INVESTIGATOR_FALLBACK_LLM_API_KEY:-}
+      INVESTIGATOR_FALLBACK_LLM_MODEL: ${INVESTIGATOR_FALLBACK_LLM_MODEL:-}
+      INVESTIGATOR_MAX_TOOL_ROUNDS: ${INVESTIGATOR_MAX_TOOL_ROUNDS:-3}
+    ports:
+      - "127.0.0.1:${INVESTIGATOR_PORT:-8002}:8002"
+    depends_on:
+      api:
+        condition: service_healthy
+    networks:
+      - internal
+    restart: unless-stopped
+    stop_grace_period: 15s
+    mem_limit: 256m
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "/app/.venv/bin/python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8002/health/live', timeout=3).read()",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
 volumes:
   postgres_data:
   redis_data:
