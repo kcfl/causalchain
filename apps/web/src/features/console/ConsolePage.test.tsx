@@ -996,12 +996,22 @@ describe('ConsolePage', () => {
     expect(pkgPanel).toHaveTextContent('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa');
     expect(pkgPanel).toHaveTextContent('Not a remediation proposal');
     expect(pkgPanel).toHaveTextContent('Remediation proposal:');
+    const detailsEl = pkgPanel?.querySelector('details');
+    expect(detailsEl).not.toBeNull();
+    expect(detailsEl).not.toHaveAttribute('open');
+    expect(detailsEl).toHaveTextContent('alert-a-1');
+    expect(detailsEl).toHaveTextContent('operator-console');
+    expect(detailsEl).not.toHaveTextContent('Total deadline');
+    expect(detailsEl).not.toHaveTextContent('Provider attempts');
 
     fireEvent.click(screen.getByRole('button', { name: 'Export Markdown' }));
     expect(investigationCalls).toEqual(['CC-SHIP-A']);
     expect(downloadedFiles[0]).toBe('causalchain-review-CC-SHIP-A-inv-ship-a-0.md');
     expect(exportedParts[0]).toContain('CC-SHIP-A');
     expect(exportedParts[0]).toContain('not a remediation proposal');
+    expect(exportedParts[0]).toContain('## Alert & Model Provenance');
+    expect(exportedParts[0]).toContain('`alert-a-1`');
+    expect(exportedParts[0]).not.toContain('**Provider attempts:**');
 
     // Now start an investigation for B and make B fail.
     fireEvent.change(idInput, { target: { value: 'CC-SHIP-B' } });
@@ -1029,5 +1039,176 @@ describe('ConsolePage', () => {
     expect(downloadedFiles[1]).toBe('causalchain-review-CC-SHIP-A-inv-ship-a-0.md');
     expect(exportedParts[1]).toContain('CC-SHIP-A');
     expect(exportedParts[1]).not.toContain('CC-SHIP-B');
+  });
+
+  it('shows full alert, fallback attempts, deadline, and recorded zero elapsed time in review package details and export', async () => {
+    const fallbackReport = {
+      schema_version: '1',
+      investigation_id: 'inv-fallback-01',
+      generated_at: '2026-12-22T18:10:05Z',
+      mode: 'model_backed',
+      model: {
+        provider: 'nvidia_nemotron',
+        model: 'nvidia/nemotron-3.5-lightning-30b-a3b',
+        tool_calls: [
+          {
+            tool_name: 'get_tracking_evidence',
+            arguments: { tracking_id: 'CC-FB-001' },
+            evidence_ref: 'ev-1',
+            status: 'available',
+            duration_ms: 10,
+          },
+        ],
+        attempts: [
+          {
+            provider: 'gemini',
+            model: 'gemini-3.8-flash',
+            status: 'failed',
+            error_code: 'http_429',
+            duration_ms: 0,
+          },
+          {
+            provider: 'nvidia_nemotron',
+            model: 'nvidia/nemotron-3.5-lightning-30b-a3b',
+            status: 'accepted',
+            error_code: null,
+            duration_ms: 1420.5,
+          },
+        ],
+        total_deadline_seconds: 60,
+        elapsed_ms: 0,
+      },
+      tracking_id: 'CC-FB-001',
+      alert: {
+        alert_id: 'alert-fb-001',
+        alert_type: 'STALE_TRACKING',
+        summary: 'Tracking stalled after pickup.',
+        source: 'tracking-monitor',
+        triggered_at: '2026-12-22T18:10:00Z',
+        last_seen_sequence: 2,
+        expected_max_age_seconds: 900,
+      },
+      outcome: 'published_projection_trailing',
+      last_observed_stage: 'outbox_published',
+      evidence: [
+        {
+          ref_id: 'ev-1',
+          source: 'tracking_evidence_api',
+          tool_name: 'get_tracking_evidence',
+          target: '/api/v1/tracking/CC-FB-001/evidence',
+          status: 'available',
+          http_status: 200,
+          observed_at: '2026-12-22T18:10:02Z',
+          collected_at: '2026-12-22T18:10:02.050Z',
+          error_code: null,
+          error_detail: null,
+          data: makeEvidenceFixture({ tracking_id: 'CC-FB-001' }),
+        },
+      ],
+      findings: [
+        {
+          id: 'f-1',
+          statement: 'Accepted scan 3 ahead of projected scan 2.',
+          certainty: 'observed',
+          evidence_refs: ['ev-1'],
+          field_paths: ['ev-1:data.comparison.accepted_sequence'],
+        },
+      ],
+      alternative_explanations: [
+        {
+          id: 'alt-1',
+          explanation: 'Worker may be delayed.',
+          why_not_proven: 'Worker liveness absent.',
+          evidence_refs: ['ev-1'],
+          required_evidence: 'Read-only worker logs.',
+        },
+      ],
+      uncertainty_notes: [],
+      next_check: {
+        action: 'Check worker status in read-only mode.',
+        rationale: 'Verify stream consumption.',
+        evidence_refs: ['ev-1'],
+        read_only: true,
+      },
+      safety: {
+        read_only_tools_only: true,
+        database_credentials_exposed_to_model: false,
+        automatic_remediation_performed: false,
+        allowed_tools: ['get_tracking_evidence'],
+      },
+    };
+
+    const fetchMock = vi.fn().mockImplementation((input: string | URL) => {
+      const url = String(input);
+      if (url.includes('/api/v1/investigations')) {
+        return Promise.resolve(
+          new Response(JSON.stringify(fallbackReport), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+        );
+      }
+      return Promise.resolve(
+        new Response(JSON.stringify(makeSystemStatusBody()), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      );
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const exportedParts: string[] = [];
+    const OriginalBlob = globalThis.Blob;
+    vi.stubGlobal(
+      'Blob',
+      class CapturingBlob extends OriginalBlob {
+        constructor(parts?: BlobPart[], options?: BlobPropertyBag) {
+          super(parts, options);
+          if (parts && options?.type?.includes('text/markdown')) {
+            exportedParts.push(parts.map(String).join(''));
+          }
+        }
+      },
+    );
+    Object.defineProperty(URL, 'createObjectURL', {
+      configurable: true,
+      value: vi.fn().mockReturnValue('blob:mock-fallback'),
+    });
+    Object.defineProperty(URL, 'revokeObjectURL', { configurable: true, value: vi.fn() });
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+
+    renderConsole();
+    fireEvent.change(screen.getByLabelText('Investigation Tracking ID'), {
+      target: { value: 'CC-FB-001' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Investigate shipment' }));
+
+    await waitFor(() => {
+      expect(screen.getByText('Published — projection trailing')).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Review package' }));
+    const details = document.querySelector('#review-package-panel details')!;
+    expect(details).not.toHaveAttribute('open');
+    fireEvent.click(screen.getByText('Alert & Model Provenance'));
+    expect(details).toHaveTextContent('alert-fb-001');
+    expect(details).toHaveTextContent('tracking-monitor');
+    expect(details).toHaveTextContent('60s');
+    expect(details).toHaveTextContent('0 ms');
+    expect(details).toHaveTextContent('gemini/gemini-3.8-flash: failed (http_429)');
+
+    const callsBeforeExport = fetchMock.mock.calls.filter(([u]) =>
+      String(u).includes('/api/v1/investigations'),
+    ).length;
+    fireEvent.click(screen.getByRole('button', { name: 'Export Markdown' }));
+    const callsAfterExport = fetchMock.mock.calls.filter(([u]) =>
+      String(u).includes('/api/v1/investigations'),
+    ).length;
+    expect(callsAfterExport).toBe(callsBeforeExport);
+    expect(exportedParts[0]).toContain('- **Alert ID:** `alert-fb-001`');
+    expect(exportedParts[0]).toContain('- **Alert last seen sequence:** `2`');
+    expect(exportedParts[0]).toContain('- **Alert expected max age (s):** `900`');
+    expect(exportedParts[0]).toContain('- **Total deadline:** `60s`');
+    expect(exportedParts[0]).toContain('- **Elapsed time:** `0 ms`');
+    expect(exportedParts[0]).toContain('error_code=`http_429`');
   });
 });

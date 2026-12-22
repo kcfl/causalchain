@@ -1054,3 +1054,36 @@
   line-height: 1.45;
   color: var(--console-ink-secondary);
 }
+
+.packageDetails {
+  padding: 10px 14px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--console-border);
+  background: var(--console-bg);
+}
+
+.packageDetailsSummary {
+  cursor: pointer;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: var(--console-ink-secondary);
+}
+
+.packageDetailsSummary:hover {
+  color: var(--console-ink);
+}
+
+.packageDetailsSummary:focus-visible {
+  outline: 2px solid var(--status-healthy);
+  outline-offset: 2px;
+  border-radius: var(--radius-sm);
+}
+
+.packageDetailsBody {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--console-border);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}

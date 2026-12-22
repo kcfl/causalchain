@@ -202,4 +202,90 @@ describe('reviewPackage', () => {
     conflictingShipment.evidence.push(copy);
     expect(() => buildReviewPackage(conflictingShipment)).toThrow(/conflicting shipment ID/i);
   });
+
+  it('includes full alert, fallback attempts, deadline budget, and preserves recorded zero values', () => {
+    const fallbackReport = makeReport({
+      alert: {
+        alert_id: 'alert-fallback-001',
+        alert_type: 'STALE_TRACKING',
+        summary: 'Tracking stalled after pickup.',
+        source: 'tracking-monitor',
+        triggered_at: '2026-12-22T18:00:00Z',
+        last_seen_sequence: 2,
+        expected_max_age_seconds: 900,
+      },
+      model: {
+        provider: 'nvidia_nemotron',
+        model: 'nvidia/nemotron-3.5-lightning-30b-a3b',
+        tool_calls: makeReport().model.tool_calls,
+        attempts: [
+          {
+            provider: 'gemini',
+            model: 'gemini-3.8-flash',
+            status: 'failed',
+            error_code: 'http_429',
+            duration_ms: 0,
+          },
+          {
+            provider: 'nvidia_nemotron',
+            model: 'nvidia/nemotron-3.5-lightning-30b-a3b',
+            status: 'accepted',
+            error_code: null,
+            duration_ms: 19504.39,
+          },
+        ],
+        total_deadline_seconds: 60,
+        elapsed_ms: 0,
+      },
+    });
+
+    const pkg = buildReviewPackage(fallbackReport);
+    expect(pkg.alert).toEqual(fallbackReport.alert);
+    expect(pkg.provenance.attempts).toHaveLength(2);
+    expect(pkg.provenance.totalDeadlineSeconds).toBe(60);
+    expect(pkg.provenance.elapsedMs).toBe(0);
+
+    const md = formatReviewPackageMarkdown(pkg);
+    expect(md).toContain('## Alert & Model Provenance');
+    expect(md).toContain('- **Alert ID:** `alert-fallback-001`');
+    expect(md).toContain('- **Alert type:** `STALE_TRACKING`');
+    expect(md).toContain('- **Alert source:** `tracking-monitor`');
+    expect(md).toContain('- **Alert summary:** Tracking stalled after pickup.');
+    expect(md).toContain('- **Alert last seen sequence:** `2`');
+    expect(md).toContain('- **Alert expected max age (s):** `900`');
+    expect(md).toContain(
+      '- **Accepted provider/model:** `nvidia_nemotron/nvidia/nemotron-3.5-lightning-30b-a3b`',
+    );
+    expect(md).toContain('- **Total deadline:** `60s`');
+    expect(md).toContain('- **Elapsed time:** `0 ms`');
+    expect(md).toContain(
+      '`gemini/gemini-3.8-flash`: `failed` (error_code=`http_429`) — `0 ms`',
+    );
+    expect(md).toContain(
+      '`nvidia_nemotron/nvidia/nemotron-3.5-lightning-30b-a3b`: `accepted` — `19,504.39 ms`',
+    );
+  });
+
+  it('exports older reports without optional model provenance fields cleanly', () => {
+    const legacyReport = makeReport();
+    delete legacyReport.model.attempts;
+    delete legacyReport.model.total_deadline_seconds;
+    delete legacyReport.model.elapsed_ms;
+
+    const pkg = buildReviewPackage(legacyReport);
+    expect(pkg.provenance.attempts).toBeUndefined();
+    expect(pkg.provenance.totalDeadlineSeconds).toBeUndefined();
+    expect(pkg.provenance.elapsedMs).toBeUndefined();
+
+    const md = formatReviewPackageMarkdown(pkg);
+    expect(md).toContain('- **Alert ID:** `alert-a-001`');
+    expect(md).toContain('- **Alert last seen sequence:** `null`');
+    expect(md).toContain('- **Alert expected max age (s):** `null`');
+    expect(md).toContain(
+      '- **Accepted provider/model:** `nvidia_nemotron/nvidia/nemotron-3.5-lightning-30b-a3b`',
+    );
+    expect(md).not.toContain('**Total deadline:**');
+    expect(md).not.toContain('**Elapsed time:**');
+    expect(md).not.toContain('**Provider attempts:**');
+  });
 });

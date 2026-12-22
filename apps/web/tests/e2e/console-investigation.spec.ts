@@ -295,6 +295,9 @@ test('review package exports Markdown with zero extra calls and never exports A 
   await expect(pkgPanel).toBeVisible();
   await expect(pkgPanel).toContainText('11111111-1111-4111-8111-111111111111');
   await expect(pkgPanel).toContainText('Not a remediation proposal');
+  await pkgPanel.getByText('Alert & Model Provenance').click();
+  await expect(pkgPanel).toContainText('alert-e2e-001');
+  await expect(pkgPanel).toContainText('operator-console');
 
   const downloadA = page.waitForEvent('download');
   await page.getByRole('button', { name: 'Export Markdown' }).click();
@@ -305,6 +308,9 @@ test('review package exports Markdown with zero extra calls and never exports A 
   expect(markdownA).toContain('# CausalChain Review Package — CC-SHIP-A');
   expect(markdownA).toContain('## Next Read-Only Check (Verification Step)');
   expect(markdownA).toContain('## Remediation Proposal');
+  expect(markdownA).toContain('## Alert & Model Provenance');
+  expect(markdownA).toContain('- **Alert ID:** `alert-e2e-001`');
+  expect(markdownA).not.toContain('**Provider attempts:**');
   expect(investigationBodies).toEqual(['CC-SHIP-A']);
 
   // Now investigate B and force B to fail.

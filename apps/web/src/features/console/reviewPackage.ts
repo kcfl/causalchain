@@ -1,4 +1,4 @@
-import { formatUtcTimestamp } from '../../lib/format';
+import { formatLatencyMs, formatUtcTimestamp } from '../../lib/format';
 import {
   formatCitationValue,
   formatOutcomeLabel,
@@ -6,8 +6,10 @@ import {
   type AlternativeExplanation,
   type EvidenceRecord,
   type InvestigationReport,
+  type ModelAttemptRecord,
   type NextHumanCheck,
   type SafetyBoundary,
+  type StaleTrackingAlert,
 } from '../../services/api/investigationReport';
 
 export interface ReviewPackageCitation {
@@ -31,6 +33,14 @@ export interface ReviewPackageObservationTime {
   collectedAt: string;
 }
 
+export interface ReviewPackageProvenance {
+  provider: string;
+  model: string;
+  attempts?: ModelAttemptRecord[];
+  totalDeadlineSeconds?: number | null;
+  elapsedMs?: number | null;
+}
+
 export interface ReviewPackage {
   filename: string;
   trackingId: string;
@@ -38,9 +48,8 @@ export interface ReviewPackage {
   investigationId: string;
   outcomeLabel: string;
   lastObservedStage: string;
-  modelLabel: string;
-  alertSummary: string;
-  alertTriggeredAt: string;
+  alert: StaleTrackingAlert;
+  provenance: ReviewPackageProvenance;
   generatedAt: string;
   observationTimes: ReviewPackageObservationTime[];
   findings: ReviewPackageFinding[];
@@ -131,6 +140,16 @@ export function buildReviewPackage(report: InvestigationReport): ReviewPackage {
   const citedEvidence = report.evidence.filter((rec) => citedRefSet.has(rec.ref_id));
   const uncitedEvidenceCount = report.evidence.length - citedEvidence.length;
 
+  const provenance: ReviewPackageProvenance = {
+    provider: report.model.provider,
+    model: report.model.model,
+    ...(report.model.attempts !== undefined ? { attempts: report.model.attempts } : {}),
+    ...(report.model.total_deadline_seconds !== undefined
+      ? { totalDeadlineSeconds: report.model.total_deadline_seconds }
+      : {}),
+    ...(report.model.elapsed_ms !== undefined ? { elapsedMs: report.model.elapsed_ms } : {}),
+  };
+
   return {
     filename: buildReviewPackageFilename(report),
     trackingId: report.tracking_id,
@@ -138,9 +157,8 @@ export function buildReviewPackage(report: InvestigationReport): ReviewPackage {
     investigationId: report.investigation_id,
     outcomeLabel: formatOutcomeLabel(report.outcome),
     lastObservedStage: report.last_observed_stage,
-    modelLabel: `${report.model.provider}/${report.model.model}`,
-    alertSummary: report.alert.summary,
-    alertTriggeredAt: report.alert.triggered_at,
+    alert: report.alert,
+    provenance,
     generatedAt: report.generated_at,
     observationTimes: report.evidence.map((rec) => ({
       refId: rec.ref_id,
@@ -160,6 +178,14 @@ export function buildReviewPackage(report: InvestigationReport): ReviewPackage {
 
 function formatIsoLine(iso: string): string {
   return `${formatUtcTimestamp(iso)} (${inlineCode(iso)})`;
+}
+
+function formatPlainLatencyMs(value: number): string {
+  return formatLatencyMs(value).replace(/\u00a0/g, ' ');
+}
+
+function formatNullableNumber(value: number | null): string {
+  return typeof value === 'number' ? String(value) : 'null';
 }
 
 function formatEvidenceLines(rec: EvidenceRecord): string[] {
@@ -229,12 +255,10 @@ export function formatReviewPackageMarkdown(
     `- **Investigation ID:** ${inlineCode(pkg.investigationId)}`,
     `- **Outcome:** ${singleLine(pkg.outcomeLabel)}`,
     `- **Last observed stage:** ${inlineCode(pkg.lastObservedStage)}`,
-    `- **Alert summary:** ${singleLine(pkg.alertSummary)}`,
-    `- **Model:** ${inlineCode(pkg.modelLabel)}`,
     '',
     '## Observation Times (UTC)',
     '',
-    `- **Alert triggered:** ${formatIsoLine(pkg.alertTriggeredAt)}`,
+    `- **Alert triggered:** ${formatIsoLine(pkg.alert.triggered_at)}`,
     `- **Report generated:** ${formatIsoLine(pkg.generatedAt)}`,
   );
 
@@ -297,6 +321,52 @@ export function formatReviewPackageMarkdown(
     '## Remediation Proposal',
     '',
     `- ${pkg.remediationProposalNote}`,
+    '',
+    '## Alert & Model Provenance',
+    '',
+    `- **Alert ID:** ${inlineCode(pkg.alert.alert_id)}`,
+    `- **Alert type:** ${inlineCode(pkg.alert.alert_type)}`,
+    `- **Alert source:** ${inlineCode(pkg.alert.source)}`,
+    `- **Alert summary:** ${singleLine(pkg.alert.summary)}`,
+    `- **Alert triggered:** ${formatIsoLine(pkg.alert.triggered_at)}`,
+    `- **Alert last seen sequence:** ${inlineCode(formatNullableNumber(pkg.alert.last_seen_sequence))}`,
+    `- **Alert expected max age (s):** ${inlineCode(formatNullableNumber(pkg.alert.expected_max_age_seconds))}`,
+    `- **Accepted provider/model:** ${inlineCode(`${pkg.provenance.provider}/${pkg.provenance.model}`)}`,
+  );
+
+  if (pkg.provenance.totalDeadlineSeconds !== undefined) {
+    const deadlineText =
+      typeof pkg.provenance.totalDeadlineSeconds === 'number'
+        ? `${pkg.provenance.totalDeadlineSeconds}s`
+        : 'null';
+    lines.push(`- **Total deadline:** ${inlineCode(deadlineText)}`);
+  }
+
+  if (pkg.provenance.elapsedMs !== undefined) {
+    const elapsedText =
+      typeof pkg.provenance.elapsedMs === 'number'
+        ? formatPlainLatencyMs(pkg.provenance.elapsedMs)
+        : 'null';
+    lines.push(`- **Elapsed time:** ${inlineCode(elapsedText)}`);
+  }
+
+  if (pkg.provenance.attempts !== undefined) {
+    if (pkg.provenance.attempts.length === 0) {
+      lines.push('- **Provider attempts:** none recorded');
+    } else {
+      lines.push('- **Provider attempts:**');
+      for (const attempt of pkg.provenance.attempts) {
+        const errorPart = attempt.error_code
+          ? ` (error_code=${inlineCode(attempt.error_code)})`
+          : '';
+        lines.push(
+          `  - ${inlineCode(`${attempt.provider}/${attempt.model}`)}: ${inlineCode(attempt.status)}${errorPart} — ${inlineCode(formatPlainLatencyMs(attempt.duration_ms))}`,
+        );
+      }
+    }
+  }
+
+  lines.push(
     '',
     '## Safety Boundary',
     '',

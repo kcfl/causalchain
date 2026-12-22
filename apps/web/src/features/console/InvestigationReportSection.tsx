@@ -518,7 +518,7 @@ export function InvestigationReportSection() {
                     <li>
                       <strong>Alert triggered:</strong>{' '}
                       <span className={styles.tabular}>
-                        {formatUtcTimestamp(reviewPackage.alertTriggeredAt)}
+                        {formatUtcTimestamp(reviewPackage.alert.triggered_at)}
                       </span>
                     </li>
                     <li>
@@ -679,6 +679,112 @@ export function InvestigationReportSection() {
                   </div>
                 </div>
               </div>
+
+              <details className={styles.packageDetails} data-package-details="true">
+                <summary className={styles.packageDetailsSummary}>
+                  Alert &amp; Model Provenance
+                </summary>
+                <div className={styles.packageDetailsBody}>
+                  <dl className={styles.kvList}>
+                    <div className={styles.kvRow}>
+                      <dt>Alert ID</dt>
+                      <dd className={`${styles.mono} ${styles.breakAll}`} translate="no">
+                        {reviewPackage.alert.alert_id}
+                      </dd>
+                    </div>
+                    <div className={styles.kvRow}>
+                      <dt>Alert type</dt>
+                      <dd className={styles.mono} translate="no">
+                        {reviewPackage.alert.alert_type}
+                      </dd>
+                    </div>
+                    <div className={styles.kvRow}>
+                      <dt>Alert source</dt>
+                      <dd className={styles.mono} translate="no">
+                        {reviewPackage.alert.source}
+                      </dd>
+                    </div>
+                    <div className={styles.kvRow}>
+                      <dt>Alert summary</dt>
+                      <dd>{reviewPackage.alert.summary}</dd>
+                    </div>
+                    <div className={styles.kvRow}>
+                      <dt>Alert triggered</dt>
+                      <dd className={styles.tabular}>
+                        {formatUtcTimestamp(reviewPackage.alert.triggered_at)}
+                      </dd>
+                    </div>
+                    <div className={styles.kvRow}>
+                      <dt>Last seen sequence</dt>
+                      <dd className={styles.mono} translate="no">
+                        {typeof reviewPackage.alert.last_seen_sequence === 'number'
+                          ? String(reviewPackage.alert.last_seen_sequence)
+                          : 'null'}
+                      </dd>
+                    </div>
+                    <div className={styles.kvRow}>
+                      <dt>Expected max age (s)</dt>
+                      <dd className={styles.mono} translate="no">
+                        {typeof reviewPackage.alert.expected_max_age_seconds === 'number'
+                          ? String(reviewPackage.alert.expected_max_age_seconds)
+                          : 'null'}
+                      </dd>
+                    </div>
+                    <div className={styles.kvRow}>
+                      <dt>Accepted model</dt>
+                      <dd className={`${styles.mono} ${styles.breakAll}`} translate="no">
+                        {reviewPackage.provenance.provider}/{reviewPackage.provenance.model}
+                      </dd>
+                    </div>
+                    {reviewPackage.provenance.totalDeadlineSeconds !== undefined && (
+                      <div className={styles.kvRow}>
+                        <dt>Total deadline</dt>
+                        <dd className={styles.mono} translate="no">
+                          {typeof reviewPackage.provenance.totalDeadlineSeconds === 'number'
+                            ? `${reviewPackage.provenance.totalDeadlineSeconds}s`
+                            : 'null'}
+                        </dd>
+                      </div>
+                    )}
+                    {reviewPackage.provenance.elapsedMs !== undefined && (
+                      <div className={styles.kvRow}>
+                        <dt>Elapsed time</dt>
+                        <dd className={styles.mono} translate="no">
+                          {typeof reviewPackage.provenance.elapsedMs === 'number'
+                            ? formatLatencyMs(reviewPackage.provenance.elapsedMs)
+                            : 'null'}
+                        </dd>
+                      </div>
+                    )}
+                  </dl>
+                  {reviewPackage.provenance.attempts !== undefined && (
+                    <div className={styles.attemptRow}>
+                      <span className={styles.attemptLabel}>Provider attempts:</span>
+                      {reviewPackage.provenance.attempts.length === 0 ? (
+                        <span className={styles.evidenceHint}>none recorded</span>
+                      ) : (
+                        reviewPackage.provenance.attempts.map((attempt, idx) => (
+                          <code
+                            key={`${attempt.provider}-${attempt.model}-${idx}`}
+                            className={`${styles.mono} ${styles.attemptChip} ${
+                              attempt.status === 'accepted'
+                                ? styles.attemptAccepted
+                                : attempt.status === 'timed_out'
+                                  ? styles.attemptTimedOut
+                                  : styles.attemptFailed
+                            }`}
+                            translate="no"
+                          >
+                            {attempt.provider}/{attempt.model}: {attempt.status}
+                            {attempt.error_code ? ` (${attempt.error_code})` : ''} ·{' '}
+                            {formatLatencyMs(attempt.duration_ms)}
+                          </code>
+                        ))
+                      )}
+                    </div>
+                  )}
+                </div>
+              </details>
             </article>
           )}
 
