@@ -31,7 +31,7 @@ from app.schemas import (
 )
 
 _RESERVED_LOG_ATTRS = frozenset(logging.makeLogRecord({}).__dict__.keys())
-_SAFE_REASON_RE = re.compile(r"^[a-z0-9_:\[\]-]{1,80}$")
+_SAFE_REASON_RE = re.compile(r"^[a-z0-9_.:[\]-]{1,80}$")
 
 
 class _UTCJsonFormatter(logging.Formatter):

@@ -22,13 +22,16 @@ from pydantic import ValidationError
 
 from app.config import Settings
 from app.evidence_tool import TrackingEvidenceTool
-from app.investigator import TrackingInvestigator
+from app.investigator import SYSTEM_PROMPT, TrackingInvestigator
 from app.llm_client import ChatCompletionsClient, InvalidModelOutputError, ModelUnavailableError
 from app.main import create_app
 from app.schemas import (
+    EvidenceRecord,
     InvestigationRequest,
+    ModelReportDraft,
     StaleTrackingAlert,
     has_unsupported_stopped_worker_claim,
+    validate_report_draft,
 )
 
 
@@ -1193,3 +1196,134 @@ async def test_llm_client_unconfigured_raises_sanitized_error() -> None:
     client = ChatCompletionsClient(provider="openai_compatible", base_url="", model="")
     with pytest.raises(ModelUnavailableError, match="not_configured"):
         await client.complete([], [])
+
+
+@pytest.mark.parametrize(
+    ("mutator_name", "expected_reason", "forbidden_tokens"),
+    [
+        (
+            "empty_statement",
+            "invalid_report_schema:findings[0].statement:string_too_short",
+            [],
+        ),
+        (
+            "bad_outcome_value",
+            "invalid_report_schema:outcome:literal_error",
+            ["SECRET_MODEL_OUTCOME_XYZ"],
+        ),
+        (
+            "extra_unknown_key",
+            "invalid_report_schema:extra_field:extra_forbidden",
+            ["SECRET_EXTRA_KEY_ABC", "SECRET_EXTRA_VAL_999"],
+        ),
+        (
+            "missing_next_check",
+            "invalid_report_schema:next_check:missing",
+            [],
+        ),
+    ],
+)
+async def test_invalid_report_schema_reports_sanitized_field_and_hides_input(
+    mutator_name: str,
+    expected_reason: str,
+    forbidden_tokens: list[str],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    draft = _draft_json(
+        outcome="caught_up",
+        stage="projected",
+        field_paths=["ev-1:data.accepted.sequence"],
+    )
+    if mutator_name == "empty_statement":
+        draft["findings"][0]["statement"] = ""
+    elif mutator_name == "bad_outcome_value":
+        draft["outcome"] = "SECRET_MODEL_OUTCOME_XYZ"
+    elif mutator_name == "extra_unknown_key":
+        draft["SECRET_EXTRA_KEY_ABC"] = "SECRET_EXTRA_VAL_999"
+    elif mutator_name == "missing_next_check":
+        del draft["next_check"]
+
+    api_secret = "fixture-provider-token-xyz"
+    tool = TrackingEvidenceTool(
+        "http://evidence.local",
+        transport=_make_mock_evidence_transport(
+            200,
+            _evidence_payload(
+                "CC-SCHEMA-1",
+                accepted_seq=2,
+                outbox_status="PUBLISHED",
+                projected_seq=2,
+                same_event=True,
+                lag=0,
+                occurred_at="2020-01-15T10:00:00Z",
+            ),
+        ),
+    )
+    llm = ChatCompletionsClient(
+        provider="nvidia_nemotron",
+        base_url="http://nvidia.local/v1",
+        model="nemotron-fixture",
+        api_key=api_secret,
+        transport=_make_mock_llm_transport(draft, tracking_id="CC-SCHEMA-1"),
+    )
+    app = create_app(settings=Settings(), evidence_tool=tool, llm_client=llm)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        resp = await client.post(
+            "/api/v1/investigations",
+            json=_request("CC-SCHEMA-1").model_dump(mode="json"),
+        )
+
+    assert resp.status_code == 502
+    body = resp.json()
+    assert body["error_code"] == "INVALID_MODEL_OUTPUT"
+    assert expected_reason in body["detail"]
+    captured = capsys.readouterr()
+    combined = resp.text + "\n" + captured.out + "\n" + captured.err
+    assert api_secret not in combined
+    assert "Traceback" not in combined
+    for token in forbidden_tokens:
+        assert token not in combined
+    log_entries = [
+        json.loads(line) for line in captured.out.splitlines() if line.strip().startswith("{")
+    ]
+    assert any(
+        entry.get("event") == "investigator_report_schema_invalid"
+        and entry.get("reason") == expected_reason
+        and isinstance(entry.get("issues"), list)
+        for entry in log_entries
+    )
+
+
+def test_system_prompt_caught_up_example_is_schema_and_citation_valid() -> None:
+    marker = "```json\n"
+    start = SYSTEM_PROMPT.index(marker) + len(marker)
+    end = SYSTEM_PROMPT.index("\n```", start)
+    example_dict = json.loads(SYSTEM_PROMPT[start:end])
+    draft = ModelReportDraft.model_validate(example_dict)
+
+    now = datetime(2026, 12, 22, 18, 0, tzinfo=UTC)
+    ev = EvidenceRecord(
+        ref_id="ev-1",
+        target="/api/v1/tracking/CC-OLD-001/evidence",
+        status="available",
+        http_status=200,
+        observed_at=now,
+        collected_at=now,
+        data=_evidence_payload(
+            "CC-OLD-001",
+            accepted_seq=2,
+            outbox_status="PUBLISHED",
+            projected_seq=2,
+            same_event=True,
+            lag=0,
+            occurred_at="2020-01-15T10:00:00Z",
+        ),
+    )
+    outcome, stage, notes = validate_report_draft(draft, [ev])
+    assert outcome == "caught_up"
+    assert stage == "projected"
+    assert notes == [
+        "Upstream scanner activity and alert thresholds are not included in this evidence."
+    ]

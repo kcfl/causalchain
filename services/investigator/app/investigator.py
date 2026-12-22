@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import time
 from datetime import UTC, datetime
 from typing import Any
@@ -35,6 +36,59 @@ from app.schemas import (
 )
 
 logger = logging.getLogger("causalchain.investigator.workflow")
+
+_ALLOWED_SCHEMA_FIELDS = frozenset(
+    {
+        "outcome",
+        "last_observed_stage",
+        "findings",
+        "alternative_explanations",
+        "uncertainty_notes",
+        "next_check",
+        "id",
+        "statement",
+        "certainty",
+        "evidence_refs",
+        "field_paths",
+        "explanation",
+        "why_not_proven",
+        "required_evidence",
+        "action",
+        "rationale",
+        "read_only",
+    }
+)
+_SAFE_ERROR_TYPE_RE = re.compile(r"^[a-z0-9_]{1,40}$")
+
+
+def _summarize_schema_error(exc: ValidationError) -> tuple[list[dict[str, str]], str]:
+    issues: list[dict[str, str]] = []
+    for err in exc.errors(include_input=False):
+        parts: list[str] = []
+        for seg in err.get("loc", ()):
+            if isinstance(seg, int):
+                if parts:
+                    parts[-1] = f"{parts[-1]}[{seg}]"
+                else:
+                    parts.append(f"[{seg}]")
+            elif isinstance(seg, str) and seg in _ALLOWED_SCHEMA_FIELDS:
+                parts.append(seg)
+            else:
+                parts.append("extra_field")
+        loc = ".".join(parts) or "report"
+        raw_type = err.get("type", "")
+        err_type = (
+            raw_type
+            if isinstance(raw_type, str) and _SAFE_ERROR_TYPE_RE.fullmatch(raw_type)
+            else "validation_error"
+        )
+        issues.append({"loc": loc, "type": err_type})
+    if not issues:
+        return [{"loc": "report", "type": "validation_error"}], "invalid_report_schema"
+    first = issues[0]
+    reason = f"invalid_report_schema:{first['loc']}:{first['type']}"
+    return issues[:8], reason[:80]
+
 
 SYSTEM_PROMPT = """You are CausalChain's read-only incident investigator.
 
@@ -84,6 +138,45 @@ Rules:
 6. If `redis_consumer_group.status` is `"unavailable"`, explicitly preserve that uncertainty and
    never treat null counts as zero.
 7. `next_check` must be one concrete read-only check for a human operator.
+
+Example `caught_up` report (copy structure, replace values from collected evidence):
+```json
+{
+  "outcome": "caught_up",
+  "last_observed_stage": "projected",
+  "findings": [
+    {
+      "id": "f-1",
+      "statement": "Accepted scan 2 matches projected scan 2; event age alone is not lag.",
+      "certainty": "observed",
+      "evidence_refs": ["ev-1"],
+      "field_paths": [
+        "ev-1:data.accepted.sequence",
+        "ev-1:data.projection.sequence",
+        "ev-1:data.comparison.projection_caught_up"
+      ]
+    }
+  ],
+  "alternative_explanations": [
+    {
+      "id": "alt-1",
+      "explanation": "No new physical scan occurred after the latest recorded event.",
+      "why_not_proven": "Evidence API omits upstream scanner logs and alert thresholds.",
+      "evidence_refs": ["ev-1"],
+      "required_evidence": "Recent scanner ingestion logs and stale-alert configuration."
+    }
+  ],
+  "uncertainty_notes": [
+    "Upstream scanner activity and alert thresholds are not included in this evidence."
+  ],
+  "next_check": {
+    "action": "Review the stale-alert threshold and scanner logs (read-only).",
+    "rationale": "Accepted and projected sequences already match as of observed_at.",
+    "evidence_refs": ["ev-1"],
+    "read_only": true
+  }
+}
+```
 """
 
 
@@ -249,8 +342,19 @@ class TrackingInvestigator:
         draft_dict = _extract_json_object(final_content)
         try:
             draft = ModelReportDraft.model_validate(draft_dict)
-        except ValidationError:
-            raise InvalidModelOutputError("invalid_report_schema") from None
+        except ValidationError as exc:
+            issues, reason = _summarize_schema_error(exc)
+            logger.warning(
+                "investigator_report_schema_invalid",
+                extra={
+                    "tracking_id": request.tracking_id,
+                    "provider": client.provider_name,
+                    "model": client.model_name,
+                    "issues": issues,
+                    "reason": reason,
+                },
+            )
+            raise InvalidModelOutputError(reason) from None
 
         try:
             outcome, stage, uncertainty_notes = validate_report_draft(draft, evidence_records)
