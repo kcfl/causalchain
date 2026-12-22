@@ -134,7 +134,7 @@ test('console evidence lookup distinguishes lagging scan, preserves observation 
   await expect(page.locator('[data-status="healthy"]')).toBeVisible();
   await expect(page.locator('[data-evidence-state="idle"]')).toBeVisible();
 
-  await page.getByLabel('Tracking ID').fill('CC-LAG-001');
+  await page.getByLabel('Tracking ID', { exact: true }).fill('CC-LAG-001');
   await page.getByRole('button', { name: 'Inspect evidence' }).click();
   await expect(page).toHaveURL(/\/console\?tracking=CC-LAG-001$/);
   await expect(
@@ -157,7 +157,7 @@ test('console evidence lookup distinguishes lagging scan, preserves observation 
   await expect(page.locator('[data-evidence-badge="healthy"]')).toHaveText('Caught up');
 
   // Old shipment whose sequences match gets NO lag warning
-  await page.getByLabel('Tracking ID').fill('CC-OLD-001');
+  await page.getByLabel('Tracking ID', { exact: true }).fill('CC-OLD-001');
   await page.getByRole('button', { name: 'Inspect evidence' }).click();
   await expect(page.getByText('Projection matches accepted scan 3.')).toBeVisible();
   await expect(page.locator('[data-evidence-badge="healthy"]')).toHaveText('Caught up');

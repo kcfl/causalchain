@@ -1,0 +1,258 @@
+import { expect, test } from '@playwright/test';
+
+const SYSTEM_STATUS_OK = {
+  application: 'causalchain-api',
+  version: '0.1.0',
+  timestamp: '2026-12-21T06:00:00Z',
+  ready: true,
+  status: 'ready',
+  uptime_seconds: 95,
+  dependencies: {
+    postgres: { status: 'healthy', latency_ms: 1.8 },
+    redis: { status: 'healthy', latency_ms: 0.6 },
+  },
+};
+
+function makeReport(trackingId: string) {
+  return {
+    schema_version: '1',
+    investigation_id: 'inv-e2e-0001',
+    generated_at: '2026-12-21T06:00:05Z',
+    mode: 'model_backed',
+    model: {
+      provider: 'openai_compatible',
+      model: 'gpt-4o-mini',
+      tool_calls: [
+        {
+          tool_name: 'get_tracking_evidence',
+          arguments: { tracking_id: trackingId },
+          evidence_ref: 'ev-1',
+          status: 'available',
+          duration_ms: 18.4,
+        },
+      ],
+    },
+    tracking_id: trackingId,
+    alert: {
+      alert_id: 'alert-e2e-001',
+      alert_type: 'STALE_TRACKING',
+      summary: 'Tracking status has not progressed as expected for this shipment.',
+      source: 'operator-console',
+      triggered_at: '2026-12-21T06:00:00Z',
+      last_seen_sequence: null,
+      expected_max_age_seconds: null,
+    },
+    outcome: 'published_projection_trailing',
+    last_observed_stage: 'outbox_published',
+    evidence: [
+      {
+        ref_id: 'ev-1',
+        source: 'tracking_evidence_api',
+        tool_name: 'get_tracking_evidence',
+        target: `/api/v1/tracking/${trackingId}/evidence`,
+        status: 'available',
+        http_status: 200,
+        observed_at: '2026-12-21T06:00:02Z',
+        collected_at: '2026-12-21T06:00:02.120Z',
+        error_code: null,
+        error_detail: null,
+        data: {
+          tracking_id: trackingId,
+          shipment_id: '11111111-1111-4111-8111-111111111111',
+          observed_at: '2026-12-21T06:00:02Z',
+          accepted: {
+            event_id: '22222222-2222-4222-8222-222222222222',
+            sequence: 3,
+            event_type: 'IN_TRANSIT',
+            facility_id: 'BLR',
+            correlation_id: '33333333-3333-4333-8333-333333333333',
+            occurred_at: '2026-12-21T05:40:00Z',
+            ingested_at: '2026-12-21T05:40:01Z',
+            outbox: {
+              outbox_id: '44444444-4444-4444-8444-444444444444',
+              status: 'PUBLISHED',
+              created_at: '2026-12-21T05:40:01Z',
+              published_at: '2026-12-21T05:40:02Z',
+              attempt_count: 1,
+              stream_message_id: '1734759602000-0',
+              last_error: null,
+            },
+          },
+          projection: {
+            event_id: '55555555-5555-4555-8555-555555555555',
+            sequence: 2,
+            event_type: 'PICKED_UP',
+            facility_id: 'DEL',
+            correlation_id: '33333333-3333-4333-8333-333333333333',
+            occurred_at: '2026-12-21T05:35:00Z',
+            ingested_at: '2026-12-21T05:35:01Z',
+            projected_at: '2026-12-21T05:35:02Z',
+          },
+          comparison: {
+            accepted_sequence: 3,
+            projected_sequence: 2,
+            projection_lag_events: 1,
+            projection_caught_up: false,
+          },
+          redis_consumer_group: {
+            scope: 'consumer_group_wide',
+            status: 'unavailable',
+            stream: 'causalchain:shipments:v1',
+            consumer_group: 'tracking-projector-v1',
+            pending_entries: null,
+            lag: null,
+            consumers: null,
+            error: 'timeout',
+          },
+        },
+      },
+    ],
+    findings: [
+      {
+        id: 'f-1',
+        statement: 'Scan 3 was accepted and published, while tracking projection remains at scan 2.',
+        certainty: 'observed',
+        evidence_refs: ['ev-1'],
+        field_paths: [
+          'ev-1:status',
+          'ev-1:data.comparison.projection_caught_up',
+          'ev-1:data.redis_consumer_group.pending_entries',
+        ],
+      },
+    ],
+    alternative_explanations: [
+      {
+        id: 'alt-1',
+        explanation: 'Consumer throughput may be delayed rather than halted.',
+        why_not_proven: 'Redis consumer-group metrics were unavailable and no worker liveness exists.',
+        evidence_refs: ['ev-1'],
+        required_evidence: 'Direct worker liveness check and read-only worker logs.',
+      },
+    ],
+    uncertainty_notes: [
+      'Redis consumer-group metrics were unavailable (timeout); missing counts were preserved as null and not coerced to zero.',
+      'No direct tracking-worker liveness observation is included in the collected evidence.',
+    ],
+    next_check: {
+      action: 'Check tracking-worker status and recent logs in read-only mode.',
+      rationale: 'Confirm whether the worker is actively consuming published stream entries.',
+      evidence_refs: ['ev-1'],
+      read_only: true,
+    },
+    safety: {
+      read_only_tools_only: true,
+      database_credentials_exposed_to_model: false,
+      automatic_remediation_performed: false,
+      allowed_tools: ['get_tracking_evidence'],
+    },
+  };
+}
+
+test('console investigation renders cited report, jumps to evidence record, and handles 503 MODEL_UNAVAILABLE', async ({
+  page,
+}) => {
+  const requestedUrls: string[] = [];
+  page.on('request', (req) => requestedUrls.push(req.url()));
+
+  await page.route('**/api/v1/system/status', async (route) => {
+    await route.fulfill({ status: 200, json: SYSTEM_STATUS_OK });
+  });
+
+  let callCount = 0;
+  await page.route('**/api/v1/investigations', async (route) => {
+    callCount += 1;
+    if (callCount === 2) {
+      await route.fulfill({
+        status: 503,
+        json: {
+          detail: 'Investigation model is not configured.',
+          error_code: 'MODEL_UNAVAILABLE',
+        },
+      });
+      return;
+    }
+    const body = route.request().postDataJSON() as { tracking_id: string };
+    await route.fulfill({ status: 200, json: makeReport(body.tracking_id) });
+  });
+
+  await page.goto('/console');
+  await expect(page.locator('[data-status="healthy"]')).toBeVisible();
+  await expect(page.locator('[data-investigation-state="idle"]')).toBeVisible();
+
+  const idInput = page.getByLabel('Investigation Tracking ID');
+  const alertInput = page.getByLabel('Alert wording');
+  const idBox = await idInput.boundingBox();
+  const alertBox = await alertInput.boundingBox();
+  expect(idBox?.height ?? 999).toBeLessThan(60);
+  expect(alertBox?.height ?? 999).toBeLessThan(60);
+
+  await idInput.fill('CC-INV-001');
+  await page.getByRole('button', { name: 'Investigate shipment' }).click();
+
+  await expect(page.locator('[data-investigation-outcome="published_projection_trailing"]')).toBeVisible();
+  await expect(
+    page.getByText('Scan 3 was accepted and published, while tracking projection remains at scan 2.'),
+  ).toBeVisible();
+  await expect(page.getByText(/pending=null · lag=null · consumers=null/i)).toBeVisible();
+  await expect(
+    page.locator('[data-citation-raw="ev-1:status"]'),
+  ).toContainText('ev-1:status = "available"');
+  await expect(
+    page.locator('[data-citation-raw="ev-1:data.comparison.projection_caught_up"]'),
+  ).toContainText('ev-1:data.comparison.projection_caught_up = false');
+  await expect(
+    page.locator('[data-citation-raw="ev-1:data.redis_consumer_group.pending_entries"]'),
+  ).toContainText('ev-1:data.redis_consumer_group.pending_entries = null');
+
+  // Follow citation chip to evidence record
+  await page.getByRole('button', { name: 'Jump to evidence ev-1' }).first().click();
+  await expect(page.locator('[data-evidence-record="ev-1"]')).toHaveAttribute(
+    'data-highlighted',
+    'true',
+  );
+  await expect(page.locator('[data-evidence-record="ev-1"]')).toBeFocused();
+
+  // Re-run fails with 503 MODEL_UNAVAILABLE -> preserves previous report with warning
+  await page.getByRole('button', { name: 'Investigate shipment' }).click();
+  await expect(page.locator('[data-investigation-error="model_unavailable"]')).toBeVisible();
+  await expect(page.getByText('Investigation re-run failed — showing previous report')).toBeVisible();
+  await expect(page.getByText('Previous report', { exact: true })).toBeVisible();
+
+  const heavyAssets = requestedUrls.filter((u) => /SceneCanvas|three|gsap/i.test(u));
+  expect(heavyAssets).toEqual([]);
+});
+
+test('console investigation layout has no horizontal overflow at 390x844 and 1366x768', async ({
+  browser,
+}) => {
+  for (const viewport of [
+    { width: 390, height: 844 },
+    { width: 1366, height: 768 },
+  ]) {
+    const ctx = await browser.newContext({ viewport });
+    const page = await ctx.newPage();
+    await page.route('**/api/v1/system/status', async (route) => {
+      await route.fulfill({ status: 200, json: SYSTEM_STATUS_OK });
+    });
+    await page.route('**/api/v1/investigations', async (route) => {
+      const body = route.request().postDataJSON() as { tracking_id: string };
+      await route.fulfill({ status: 200, json: makeReport(body.tracking_id) });
+    });
+    await page.goto('/console');
+    const idInput = page.getByLabel('Investigation Tracking ID');
+  const alertInput = page.getByLabel('Alert wording');
+  const idBox = await idInput.boundingBox();
+  const alertBox = await alertInput.boundingBox();
+  expect(idBox?.height ?? 999).toBeLessThan(60);
+  expect(alertBox?.height ?? 999).toBeLessThan(60);
+
+  await idInput.fill('CC-INV-001');
+    await page.getByRole('button', { name: 'Investigate shipment' }).click();
+    await expect(page.locator('[data-investigation-state="ready"]')).toBeVisible();
+    const overflow = await page.evaluate(
+      () => document.documentElement.scrollWidth > document.documentElement.clientWidth,
+    );
+    expect(overflow, `Overflow at ${viewport.width}x${viewport.height}`).toBe(false);
+    await ctx.close();
+  }
+});
