@@ -1,34 +1,46 @@
 # CausalChain
 
-CausalChain is an autonomous, **read-only** incident investigation framework built for the IITM FedEx SMART Center Hackathon. Its goal is to investigate failures in a live logistics data platform using real telemetry, test competing hypotheses, and produce evidence-backed human approval packages without ever modifying investigated systems.
+CausalChain is an autonomous, **read-only** incident investigation framework built for the IITM FedEx SMART Center Hackathon. Its goal is to investigate failures in a live logistics data platform using real telemetry, keep unproven hypotheses clearly separated from observed facts, and prepare evidence-backed human review packages without ever modifying investigated systems.
 
-## Current Status (Phase 3B.2)
+## Current Status
 
 ### Implemented
-- Investigation API (`services/api`, `127.0.0.1:8000`) with strict health/readiness/status endpoints, clean startup config redaction, and read-only `GET /api/v1/tracking/{tracking_id}` reading projected tracking history.
-- Shipment scanner ingestion service (`services/scanner`, `127.0.0.1:8001`) backed by PostgreSQL 17 with versioned idempotent SQL migrations (`0001` + `0002`, `scanner-migrate`), least-privilege DB roles (`scanner_app`, `api_readonly`, `publisher_app`, `worker_app`), append-only `shipment_events`, and transactional `shipment_outbox`.
-- Asynchronous tracking pipeline (`services/pipeline`): separate non-root `outbox-publisher` (internal `:9101`) and `tracking-worker` (internal `:9102`) containers using Redis Streams (`causalchain:shipments:v1`, consumer group `tracking-projector-v1`), AOF persistence (`redis_data`), PG-backed replay reconciliation, idempotent atomic projection updates, and sequence-gap buffering.
-- Non-root, read-only Docker containers orchestrated with `postgres:17-alpine` and `redis:7.4-alpine` (`noeviction`, AOF) on an isolated Compose network.
-- See [`docs/shipment-ingestion.md`](./docs/shipment-ingestion.md) and [`docs/tracking-pipeline.md`](./docs/tracking-pipeline.md) for schemas, stream contracts, recovery behavior, and API examples.
+- **Investigation API (`services/api`, `127.0.0.1:8000`)**: Strictly read-only FastAPI service (`api_readonly` DB role) with health/readiness/status endpoints, sanitized config startup errors, `GET /api/v1/tracking/{tracking_id}`, and `GET /api/v1/tracking/{tracking_id}/evidence` (consistent `REPEATABLE READ` PostgreSQL snapshot + group-wide Redis Streams metrics; see [`docs/tracking-evidence.md`](./docs/tracking-evidence.md)).
+- **Shipment scanner (`services/scanner`, `127.0.0.1:8001`)**: Simulated shipment ingestion service backed by PostgreSQL 17 with versioned idempotent SQL migrations (`0001` + `0002`, `scanner-migrate`), least-privilege DB roles (`scanner_app`, `api_readonly`, `publisher_app`, `worker_app`), append-only `shipment_events`, and transactional `shipment_outbox` (see [`docs/shipment-ingestion.md`](./docs/shipment-ingestion.md)).
+- **Asynchronous tracking pipeline (`services/pipeline`)**: Separate non-root `outbox-publisher` (internal `:9101`) and `tracking-worker` (internal `:9102`) services using Redis Streams (`causalchain:shipments:v1`, consumer group `tracking-projector-v1`), AOF persistence (`redis_data`), `noeviction`, PG-backed replay reconciliation, idempotent atomic projections, and sequence-gap buffering (see [`docs/tracking-pipeline.md`](./docs/tracking-pipeline.md)).
+- **Read-only investigator (`services/investigator`, `127.0.0.1:8002`)**: Separate non-root, read-only container with **zero** PostgreSQL/Redis credentials, Docker socket access, or remediation tools. Exposes `POST /api/v1/investigations`, `GET /health/live`, `GET /health/ready`, and CLI `python -m app.cli`. Gives the configured model a single read-only tool (`get_tracking_evidence` calling `GET /api/v1/tracking/{tracking_id}/evidence`), supports ordered provider failover (primary default `gemini`, optional fallback `nvidia_nemotron`), enforces one `60s` total monotonic deadline (`20s` primary attempt cap when fallback is configured), validates qualified `ev-N:<dotted.path>` citations, logs sanitized schema validation errors, and derives operator-facing sequence comparisons deterministically from collected evidence (see [`docs/investigation-report.md`](./docs/investigation-report.md) and [`docs/review-package-mapping.md`](./docs/review-package-mapping.md)).
+- **Web dashboard (`apps/web`)**: React/Vite app with landing page (`/`), customer tracking view (`/track`), and read-only operator console (`/console`) covering system readiness, per-shipment pipeline evidence, and investigation report execution with citation navigation.
+
+### Current Investigator Scope & Limitations
+- Uses **one** read-only tool (`get_tracking_evidence`); direct `tracking-worker` liveness, container state, and logs are **not** collected by the investigator today.
+- Because direct worker liveness is absent, a published scan with a trailing projection establishes only where progress was last observed — "the worker stopped" remains an unproven hypothesis until additional evidence is checked.
+- `investigator` `/health/ready` checks only **provider configuration presence** and **evidence-API reachability** (`/health/live` on `api`). It does **not** invoke the LLM; running `POST /api/v1/investigations` is what exercises the configured provider.
+- Reports prepare one read-only `next_check` for a human operator; there is no automatic remediation or in-app approval execution.
 
 ### Planned (Not Implemented)
+- Direct worker-liveness / Prometheus observability evidence tools
 - Continuous traffic generator
-- Independent Prometheus observability stack
 - Read-only investigation gateway (potential Rust + Axum)
-- Provider-independent AI investigation engine & hypothesis challenger
-- Dashboard UI and human approval workflow
+- Multi-tool hypothesis challenger and persisted human approval workflow
 - Isolated fault simulator
-
-> The AI investigator is **not** implemented yet. This repository currently provides the executable backend and infrastructure foundation only.
 
 ## Architecture
 
 ```mermaid
 flowchart LR
-    Client["Host / Browser<br/>127.0.0.1:8000"] --> API["api<br/>FastAPI + Uvicorn"]
+    Web["apps/web<br/>/, /track, /console"] --> API["api<br/>127.0.0.1:8000<br/>(read-only)"]
+    Web --> INV["investigator<br/>127.0.0.1:8002<br/>(no DB/Redis creds)"]
+    INV -- "GET /api/v1/tracking/{id}/evidence" --> API
+    INV -. "OpenAI-compatible HTTPS<br/>(optional provider)" .-> LLM["LLM Provider<br/>Gemini / Nemotron"]
+    Client["Scanner Client<br/>127.0.0.1:8001"] --> SCAN["scanner<br/>(ingestion + outbox)"]
     subgraph Internal["Isolated Compose Network"]
-        API --> PG[("postgres:17-alpine")]
-        API --> RD[("redis:7.4-alpine")]
+        SCAN --> PG[("postgres:17-alpine")]
+        API -- "api_readonly" --> PG
+        API -- "XINFO GROUPS" --> RD[("redis:7.4-alpine<br/>AOF + noeviction")]
+        PUB["outbox-publisher (:9101)"] --> PG
+        PUB --> RD
+        WRK["tracking-worker (:9102)"] --> RD
+        WRK --> PG
     end
 ```
 
@@ -37,7 +49,8 @@ See [`docs/architecture.md`](./docs/architecture.md) for the full target archite
 ## Prerequisites
 
 - Docker Desktop with Compose v2+ and WSL2 backend (Linux containers)
-- No AI API keys, GPU, or manual `.env` file required for local startup
+- No AI API keys, GPU, or manual `.env` file required to start the stack (`investigator` starts healthy on `/health/live` and reports `503` on `/health/ready` / `POST /api/v1/investigations` until an LLM provider is configured)
+- To run model-backed investigations, supply `INVESTIGATOR_LLM_BASE_URL`, `INVESTIGATOR_LLM_MODEL`, and `INVESTIGATOR_LLM_API_KEY` (and optional `INVESTIGATOR_FALLBACK_LLM_*`) via process environment or an ignored local `.env` — never commit keys to Git
 
 ## Quick Start
 
@@ -51,38 +64,57 @@ Detached startup with readiness wait:
 docker compose up -d --build --wait
 ```
 
-Only `127.0.0.1:8000` is published. PostgreSQL and Redis remain internal to the Compose network.
+Only `127.0.0.1:8000` (`api`), `127.0.0.1:8001` (`scanner`), and `127.0.0.1:8002` (`investigator`) are published. PostgreSQL, Redis, `outbox-publisher`, and `tracking-worker` remain internal to the Compose network.
 
-## Endpoints
+## Key Endpoints
 
-| Method | Path | Description |
-|---|---|---|
-| `GET` | `/health/live` | Process liveness (`200`), independent of databases |
-| `GET` | `/health/ready` | Bounded Postgres (`SELECT 1`) + Redis (`PING`) checks (`200` or `503`) |
-| `GET` | `/api/v1/system/status` | Service name, version, UTC timestamp, uptime, readiness, and latencies |
-| `GET` | `/docs` | Interactive OpenAPI (Swagger UI) documentation |
+| Service | Method | Path | Description |
+|---|---|---|---|
+| `api` (`:8000`) | `GET` | `/health/live` | Process liveness (`200`), independent of databases |
+| `api` (`:8000`) | `GET` | `/health/ready` | Bounded Postgres (`SELECT 1`) + Redis (`PING`) checks (`200` or `503`) |
+| `api` (`:8000`) | `GET` | `/api/v1/system/status` | Service name, version, UTC timestamp, uptime, readiness, and latencies |
+| `api` (`:8000`) | `GET` | `/api/v1/tracking/{tracking_id}` | Projected tracking history (`200`, `202 PROCESSING`, `404`, `422`, `503`) |
+| `api` (`:8000`) | `GET` | `/api/v1/tracking/{tracking_id}/evidence` | Read-only snapshot across ingestion, outbox, projection, and group-wide Redis |
+| `scanner` (`:8001`) | `POST` | `/api/v1/shipments` | Create shipment + initial event + transactional outbox row |
+| `scanner` (`:8001`) | `POST` | `/api/v1/shipments/{tracking_id}/events` | Append valid shipment event + transactional outbox row |
+| `investigator` (`:8002`) | `GET` | `/health/live` | Investigator process liveness (`200`) |
+| `investigator` (`:8002`) | `GET` | `/health/ready` | Checks LLM config presence and `api` reachability only (does **not** call the model) |
+| `investigator` (`:8002`) | `POST` | `/api/v1/investigations` | Run one read-only `STALE_TRACKING` investigation (`200`, `422`, `502`, `503`, `504`) |
+
+Interactive OpenAPI documentation is available at `/docs` on each HTTP service.
 
 ## Testing & Quality Checks
 
-From `services/api/` (with `uv` installed):
+Python services (`services/api`, `services/scanner`, `services/pipeline`, `services/investigator`) with `uv`:
 
 ```bash
-uv run ruff check .
-uv run ruff format --check .
-uv run pytest -m "not integration"   # unit tests (mocked dependencies)
-uv run pytest -m integration         # live integration tests (requires running stack)
+uv run --directory services/investigator --frozen ruff check .
+uv run --directory services/investigator --frozen ruff format --check .
+uv run --directory services/investigator --frozen pytest -m "not integration"
+```
+
+Run the same commands against `services/api`, `services/scanner`, and `services/pipeline` (and `-m integration` against an isolated running Compose stack). For `apps/web/`:
+
+```bash
+npm ci
+npm run typecheck
+npm run lint
+npm test
+npm run build
+npm run test:e2e
 ```
 
 ## Troubleshooting
 
-- **Port `8000` already in use**: stop the conflicting process or verify no stale stack is running with `docker compose ps`.
+- **Ports `8000`/`8001`/`8002` already in use**: stop the conflicting process or override `API_PORT`, `SCANNER_PORT`, or `INVESTIGATOR_PORT`.
 - **Daemon unreachable**: ensure Docker Desktop is running and switched to Linux containers.
-- **`/health/ready` returns `503`**: check `docker compose ps` and `docker compose logs api`; `/health/live` stays `200` by design when dependencies are down.
-- **Dependency lock drift in build**: regenerate `services/api/uv.lock` with `uv lock` inside `services/api/`.
+- **`api /health/ready` returns `503`**: check `docker compose ps` and `docker compose logs api`; `/health/live` stays `200` by design when dependencies are down.
+- **`investigator /health/ready` returns `503`**: confirm `INVESTIGATOR_LLM_BASE_URL` and `INVESTIGATOR_LLM_MODEL` are set and `api` is reachable; note that invalid API keys or provider outages only surface on `POST /api/v1/investigations`.
+- **`investigator` returns `502 INVALID_MODEL_OUTPUT` or `504 INVESTIGATION_TIMEOUT`**: inspect the sanitized `error_code` / `detail` reason (no raw model text or credentials are exposed).
 
 ## Shutdown
 
-Stop containers while preserving the PostgreSQL volume:
+Stop containers while preserving PostgreSQL and Redis volumes:
 
 ```bash
 docker compose down
