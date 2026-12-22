@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { useSearchParams } from 'react-router';
 import { formatLatencyMs, formatUtcTimestamp } from '../../lib/format';
 import { validateTrackingId } from '../../services/api/tracking';
@@ -12,6 +12,10 @@ import {
   type InvestigationOutcome,
   type InvestigationReport,
 } from '../../services/api/investigationReport';
+import {
+  buildReviewPackage,
+  downloadReviewPackageMarkdown,
+} from './reviewPackage';
 import styles from './ConsolePage.module.css';
 
 function getOutcomeBadgeClass(outcome: InvestigationOutcome, stale: boolean): string {
@@ -62,8 +66,13 @@ export function InvestigationReportSection() {
   const [errorInfo, setErrorInfo] = useState<Extract<InvestigationFetchResult, { ok: false }> | null>(
     null,
   );
+  const [failedTrackingId, setFailedTrackingId] = useState<string | null>(null);
   const [lastCompletedAt, setLastCompletedAt] = useState<Date | null>(null);
   const [highlightedRef, setHighlightedRef] = useState<string | null>(null);
+  const [reviewPackageOpen, setReviewPackageOpen] = useState(false);
+  const [exportStatus, setExportStatus] = useState<{ kind: 'ok' | 'error'; message: string } | null>(
+    null,
+  );
 
   const controllerRef = useRef<AbortController | null>(null);
 
@@ -105,6 +114,8 @@ export function InvestigationReportSection() {
     controllerRef.current = controller;
 
     setIsRunning(true);
+    setReviewPackageOpen(false);
+    setExportStatus(null);
     const result = await runInvestigation(validation.value, alertSummary, {
       signal: controller.signal,
     });
@@ -117,15 +128,49 @@ export function InvestigationReportSection() {
     if (result.ok) {
       setReport(result.data);
       setErrorInfo(null);
+      setFailedTrackingId(null);
       setLastCompletedAt(result.completedAt);
       setHighlightedRef(null);
       return;
     }
 
     setErrorInfo(result);
+    setFailedTrackingId(validation.value);
   };
 
+  const reviewPackageResult = useMemo(() => {
+    if (!report) return { pkg: null, error: null as string | null };
+    try {
+      return { pkg: buildReviewPackage(report), error: null as string | null };
+    } catch (err) {
+      return {
+        pkg: null,
+        error: err instanceof Error ? err.message : 'Unable to build review package.',
+      };
+    }
+  }, [report]);
+
+  const reviewPackage = reviewPackageResult.pkg;
   const isStaleReport = errorInfo !== null && report !== null;
+  const isCrossShipmentFailure =
+    isStaleReport && failedTrackingId !== null && failedTrackingId !== report.tracking_id;
+  const isSameShipmentStale = isStaleReport && !isCrossShipmentFailure;
+  const packageScopeSuffix = isCrossShipmentFailure && report ? ` (${report.tracking_id})` : '';
+
+  const handleExportMarkdown = () => {
+    if (!reviewPackage || isRunning) return;
+    try {
+      const filename = downloadReviewPackageMarkdown(reviewPackage, {
+        isPreviousObservation: isSameShipmentStale,
+      });
+      setExportStatus({ kind: 'ok', message: `Downloaded ${filename}` });
+    } catch {
+      setExportStatus({
+        kind: 'error',
+        message: 'Could not export the Markdown review package in this browser.',
+      });
+    }
+  };
 
   const renderRefButtons = (refs: string[]) => (
     <div className={styles.refRow} aria-label="Cited evidence">
@@ -231,14 +276,29 @@ export function InvestigationReportSection() {
           data-investigation-error={errorInfo.kind}
         >
           <h3 className={styles.noticeTitle}>
-            {isStaleReport
-              ? 'Investigation re-run failed — showing previous report'
-              : errorInfo.kind === 'investigation_timeout'
-                ? 'Investigation reached its deadline'
-                : 'Investigation could not complete'}
+            {isCrossShipmentFailure
+              ? `Investigation for ${failedTrackingId} failed — no report generated`
+              : isStaleReport
+                ? 'Investigation re-run failed — showing previous report'
+                : errorInfo.kind === 'investigation_timeout'
+                  ? 'Investigation reached its deadline'
+                  : 'Investigation could not complete'}
           </h3>
-          <p className={styles.noticeText}>{errorInfo.message}</p>
+          <p className={styles.noticeText}>
+            {errorInfo.message}
+            {isCrossShipmentFailure && report
+              ? ` No report or review package was produced for ${failedTrackingId}. The dimmed report below belongs to ${report.tracking_id}, not ${failedTrackingId}.`
+              : ''}
+          </p>
           <p className={styles.noticeMeta}>
+            {failedTrackingId && (
+              <span>
+                Requested:{' '}
+                <code className={styles.mono} translate="no">
+                  {failedTrackingId}
+                </code>
+              </span>
+            )}
             {errorInfo.statusCode !== undefined && (
               <span>
                 HTTP <code className={styles.mono}>{errorInfo.statusCode}</code>
@@ -281,7 +341,11 @@ export function InvestigationReportSection() {
                   className={`${styles.statusBadge} ${getOutcomeBadgeClass(report.outcome, isStaleReport)}`}
                   data-investigation-badge={report.outcome}
                 >
-                  {isStaleReport ? 'Previous report' : formatOutcomeLabel(report.outcome)}
+                  {isCrossShipmentFailure
+                    ? `Previous report (${report.tracking_id})`
+                    : isStaleReport
+                      ? 'Previous report'
+                      : formatOutcomeLabel(report.outcome)}
                 </span>
                 <code className={`${styles.trackingIdTag} ${styles.mono}`} translate="no">
                   {report.tracking_id}
@@ -293,6 +357,49 @@ export function InvestigationReportSection() {
               <span className={styles.pollNote}>
                 Generated (UTC): {formatUtcTimestamp(report.generated_at)}
               </span>
+            </div>
+
+            <div className={styles.packageActionBar}>
+              <button
+                type="button"
+                className={styles.secondaryButton}
+                onClick={() => setReviewPackageOpen((open) => !open)}
+                aria-expanded={reviewPackageOpen}
+                aria-controls="review-package-panel"
+                disabled={isRunning || !reviewPackage}
+              >
+                {reviewPackageOpen
+                  ? `Hide review package${packageScopeSuffix}`
+                  : `Review package${packageScopeSuffix}`}
+              </button>
+              <button
+                type="button"
+                className={styles.primaryButton}
+                onClick={handleExportMarkdown}
+                disabled={isRunning || !reviewPackage}
+              >
+                Export Markdown{packageScopeSuffix}
+              </button>
+              <span className={styles.evidenceHint}>
+                Local export only — zero additional model calls.
+              </span>
+              {exportStatus && (
+                <span
+                  className={
+                    exportStatus.kind === 'ok' ? styles.exportConfirm : styles.evidenceError
+                  }
+                  role={exportStatus.kind === 'ok' ? 'status' : 'alert'}
+                  aria-live="polite"
+                  translate="no"
+                >
+                  {exportStatus.message}
+                </span>
+              )}
+              {reviewPackageResult.error && (
+                <span className={styles.evidenceError} role="alert">
+                  {reviewPackageResult.error}
+                </span>
+              )}
             </div>
 
             <p className={styles.noticeMeta}>
@@ -345,6 +452,235 @@ export function InvestigationReportSection() {
               </div>
             )}
           </div>
+
+          {reviewPackageOpen && reviewPackage && (
+            <article
+              id="review-package-panel"
+              className={styles.reviewPackagePanel}
+              data-review-package={reviewPackage.trackingId}
+              aria-labelledby="review-package-title"
+            >
+              <div className={styles.findingHeader}>
+                <div className={styles.findingBadgeRow}>
+                  <h3 id="review-package-title" className={styles.reviewPackageTitle}>
+                    Review Package —{' '}
+                    <code className={styles.mono} translate="no">
+                      {reviewPackage.trackingId}
+                    </code>
+                  </h3>
+                  <span className={styles.modeTag}>Verification only · Read-only</span>
+                </div>
+                <code className={`${styles.groupMeta} ${styles.breakAll}`} translate="no">
+                  {reviewPackage.filename}
+                </code>
+              </div>
+
+              {(isCrossShipmentFailure || isSameShipmentStale) && (
+                <p className={styles.packageWarning} role="note">
+                  {isCrossShipmentFailure
+                    ? `Bound to ${reviewPackage.trackingId}. The separate request for ${failedTrackingId} failed and produced no report or review package.`
+                    : `Previous completed observation for ${reviewPackage.trackingId}. Does not reflect the failed re-run.`}
+                </p>
+              )}
+
+              <div className={styles.evidenceColumns}>
+                <div className={styles.packageBlock}>
+                  <h4 className={styles.packageBlockTitle}>Shipment &amp; Run</h4>
+                  <dl className={styles.kvList}>
+                    <div className={styles.kvRow}>
+                      <dt>Tracking ID</dt>
+                      <dd className={styles.mono} translate="no">
+                        {reviewPackage.trackingId}
+                      </dd>
+                    </div>
+                    <div className={styles.kvRow}>
+                      <dt>Shipment ID</dt>
+                      <dd className={`${styles.mono} ${styles.breakAll}`} translate="no">
+                        {reviewPackage.shipmentId ?? 'Unavailable'}
+                      </dd>
+                    </div>
+                    <div className={styles.kvRow}>
+                      <dt>Investigation ID</dt>
+                      <dd className={`${styles.mono} ${styles.breakAll}`} translate="no">
+                        {reviewPackage.investigationId}
+                      </dd>
+                    </div>
+                    <div className={styles.kvRow}>
+                      <dt>Outcome</dt>
+                      <dd>{reviewPackage.outcomeLabel}</dd>
+                    </div>
+                  </dl>
+                </div>
+
+                <div className={styles.packageBlock}>
+                  <h4 className={styles.packageBlockTitle}>Observation Times (UTC)</h4>
+                  <ul className={styles.packageTimeList} aria-label="Observation times">
+                    <li>
+                      <strong>Alert triggered:</strong>{' '}
+                      <span className={styles.tabular}>
+                        {formatUtcTimestamp(reviewPackage.alertTriggeredAt)}
+                      </span>
+                    </li>
+                    <li>
+                      <strong>Report generated:</strong>{' '}
+                      <span className={styles.tabular}>
+                        {formatUtcTimestamp(reviewPackage.generatedAt)}
+                      </span>
+                    </li>
+                    {reviewPackage.observationTimes.map((item) => (
+                      <li key={item.refId}>
+                        <strong translate="no">{item.refId}:</strong> observed{' '}
+                        <span className={styles.tabular}>
+                          {formatUtcTimestamp(item.observedAt)}
+                        </span>
+                        ; collected{' '}
+                        <span className={styles.tabular}>
+                          {formatUtcTimestamp(item.collectedAt)}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              </div>
+
+              <div className={styles.packageBlock}>
+                <h4 className={styles.packageBlockTitle}>Findings &amp; Cited Values</h4>
+                <ol className={styles.reportList}>
+                  {reviewPackage.findings.map((finding) => (
+                    <li key={finding.id} className={styles.reportItem}>
+                      <div className={styles.reportItemHeader}>
+                        <span
+                          className={
+                            finding.certainty === 'observed'
+                              ? styles.depHealthy
+                              : styles.depStale
+                          }
+                        >
+                          {finding.certainty === 'observed' ? 'Observed' : 'Uncertain'}
+                        </span>
+                        <code className={styles.groupMeta} translate="no">
+                          {finding.id}
+                        </code>
+                        {renderRefButtons(finding.evidenceRefs)}
+                      </div>
+                      <p className={styles.reportStatement}>{finding.statement}</p>
+                      {finding.citations.length > 0 && (
+                        <ul className={styles.citationList}>
+                          {finding.citations.map((citation, idx) => (
+                            <li key={`${citation.raw}-${idx}`} className={styles.citationItem}>
+                              <code className={styles.mono} translate="no">
+                                {citation.label}
+                              </code>{' '}
+                              <span className={styles.citationEq}>=</span>{' '}
+                              <code
+                                className={`${styles.mono} ${
+                                  citation.found ? styles.citationValue : styles.citationMissing
+                                }`}
+                                translate="no"
+                              >
+                                {citation.displayValue}
+                              </code>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </li>
+                  ))}
+                </ol>
+              </div>
+
+              <div className={styles.packageBlock}>
+                <h4 className={styles.packageBlockTitle}>
+                  Cited Evidence ({reviewPackage.citedEvidence.length})
+                </h4>
+                <ul className={styles.packageCompactList}>
+                  {reviewPackage.citedEvidence.map((rec) => (
+                    <li key={rec.ref_id} className={styles.reportSubtext}>
+                      <code className={styles.mono} translate="no">
+                        {rec.ref_id}
+                      </code>{' '}
+                      · <span translate="no">{rec.status}</span>
+                      {rec.http_status !== null ? ` (HTTP ${rec.http_status})` : ''} · observed{' '}
+                      <span className={styles.tabular}>{formatUtcTimestamp(rec.observed_at)}</span>
+                      {rec.data
+                        ? ` · accepted ${formatSeq(rec.data.accepted?.sequence)} / outbox ${
+                            rec.data.accepted?.outbox?.status ?? 'Unavailable'
+                          } / projected ${formatSeq(rec.data.projection?.sequence)} · Redis pending=${
+                            rec.data.redis_consumer_group.pending_entries ?? 'null'
+                          }, lag=${rec.data.redis_consumer_group.lag ?? 'null'}, consumers=${
+                            rec.data.redis_consumer_group.consumers ?? 'null'
+                          }`
+                        : rec.error_code
+                          ? ` · error ${rec.error_code}`
+                          : ''}
+                    </li>
+                  ))}
+                </ul>
+                {reviewPackage.uncitedEvidenceCount > 0 && (
+                  <p className={styles.evidenceHint}>
+                    {reviewPackage.uncitedEvidenceCount} additional collected evidence record
+                    {reviewPackage.uncitedEvidenceCount === 1 ? ' is' : 's are'} not cited above.
+                  </p>
+                )}
+              </div>
+
+              <div className={styles.evidenceColumns}>
+                <div className={styles.packageBlock}>
+                  <h4 className={styles.packageBlockTitle}>Unresolved Explanations</h4>
+                  <ul className={styles.reportList}>
+                    {reviewPackage.unresolvedExplanations.map((alt) => (
+                      <li key={alt.id} className={styles.reportItem}>
+                        <p className={styles.reportStatement}>
+                          <code className={styles.groupMeta} translate="no">
+                            {alt.id}
+                          </code>{' '}
+                          {alt.explanation}
+                        </p>
+                        <p className={styles.reportSubtext}>
+                          <strong>Why not proven:</strong> {alt.why_not_proven}
+                        </p>
+                        <p className={styles.reportSubtext}>
+                          <strong>Required evidence:</strong> {alt.required_evidence}
+                        </p>
+                      </li>
+                    ))}
+                  </ul>
+                  {reviewPackage.uncertaintyNotes.length > 0 && (
+                    <div className={styles.uncertaintyBox}>
+                      <h5 className={styles.uncertaintyTitle}>
+                        Uncertainty &amp; Missing Evidence
+                      </h5>
+                      <ul className={styles.uncertaintyList}>
+                        {reviewPackage.uncertaintyNotes.map((note, idx) => (
+                          <li key={idx}>{note}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                </div>
+
+                <div className={styles.packageBlock}>
+                  <h4 className={styles.packageBlockTitle}>
+                    Next Read-Only Check (Verification Step)
+                  </h4>
+                  <div className={styles.reportItemHeader}>
+                    <span className={styles.modeTag}>Suggested verification step</span>
+                    <span className={styles.depHealthy}>Not a remediation proposal</span>
+                  </div>
+                  <p className={styles.reportStatement}>
+                    {reviewPackage.nextReadOnlyCheck.action}
+                  </p>
+                  <p className={styles.reportSubtext}>
+                    <strong>Rationale:</strong> {reviewPackage.nextReadOnlyCheck.rationale}
+                  </p>
+                  <div className={styles.remediationNote}>
+                    <strong>Remediation proposal:</strong>{' '}
+                    {reviewPackage.remediationProposalNote}
+                  </div>
+                </div>
+              </div>
+            </article>
+          )}
 
           <div className={styles.evidenceCard} aria-labelledby="report-findings-title">
             <h3 id="report-findings-title" className={styles.evidenceCardTitle}>

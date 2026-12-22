@@ -492,5 +492,9 @@ describe('runInvestigation', () => {
     uncited.findings[0]!.evidence_refs = ['ev-1'];
     uncited.findings[0]!.field_paths = ['ev-2:status'];
     expect(parseInvestigationReport(uncited)).toBeNull();
+
+    const wrongTrackingEvidence = structuredClone(reportWithAttempts);
+    wrongTrackingEvidence.evidence[1]!.data!.tracking_id = 'CC-OTHER-999';
+    expect(parseInvestigationReport(wrongTrackingEvidence)).toBeNull();
   });
 });

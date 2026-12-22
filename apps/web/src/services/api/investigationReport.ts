@@ -467,6 +467,7 @@ export function parseInvestigationReport(value: unknown): InvestigationReport | 
   for (const item of value.evidence) {
     const rec = parseEvidenceRecord(item);
     if (!rec || knownRefs.has(rec.ref_id)) return null;
+    if (rec.data !== null && rec.data.tracking_id !== value.tracking_id) return null;
     knownRefs.add(rec.ref_id);
     evidence.push(rec);
   }

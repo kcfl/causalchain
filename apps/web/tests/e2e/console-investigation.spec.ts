@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import { readFile } from 'node:fs/promises';
 
 const SYSTEM_STATUS_OK = {
   application: 'causalchain-api',
@@ -249,10 +250,85 @@ test('console investigation layout has no horizontal overflow at 390x844 and 136
   await idInput.fill('CC-INV-001');
     await page.getByRole('button', { name: 'Investigate shipment' }).click();
     await expect(page.locator('[data-investigation-state="ready"]')).toBeVisible();
+    await page.getByRole('button', { name: 'Review package' }).click();
+    await expect(page.locator('[data-review-package="CC-INV-001"]')).toBeVisible();
     const overflow = await page.evaluate(
       () => document.documentElement.scrollWidth > document.documentElement.clientWidth,
     );
     expect(overflow, `Overflow at ${viewport.width}x${viewport.height}`).toBe(false);
     await ctx.close();
   }
+});
+
+test('review package exports Markdown with zero extra calls and never exports A under B after B fails', async ({
+  page,
+}) => {
+  const investigationBodies: string[] = [];
+
+  await page.route('**/api/v1/system/status', async (route) => {
+    await route.fulfill({ status: 200, json: SYSTEM_STATUS_OK });
+  });
+  await page.route('**/api/v1/investigations', async (route) => {
+    const body = route.request().postDataJSON() as { tracking_id: string };
+    investigationBodies.push(body.tracking_id);
+    if (body.tracking_id === 'CC-SHIP-B') {
+      await route.fulfill({
+        status: 503,
+        json: {
+          detail: 'Investigation model is temporarily unavailable.',
+          error_code: 'MODEL_UNAVAILABLE',
+        },
+      });
+      return;
+    }
+    await route.fulfill({ status: 200, json: makeReport(body.tracking_id) });
+  });
+
+  await page.goto('/console');
+  const idInput = page.getByLabel('Investigation Tracking ID');
+  await idInput.fill('CC-SHIP-A');
+  await page.getByRole('button', { name: 'Investigate shipment' }).click();
+  await expect(page.locator('[data-investigation-outcome="published_projection_trailing"]')).toBeVisible();
+
+  await page.getByRole('button', { name: 'Review package' }).click();
+  const pkgPanel = page.locator('[data-review-package="CC-SHIP-A"]');
+  await expect(pkgPanel).toBeVisible();
+  await expect(pkgPanel).toContainText('11111111-1111-4111-8111-111111111111');
+  await expect(pkgPanel).toContainText('Not a remediation proposal');
+
+  const downloadA = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Export Markdown' }).click();
+  const fileA = await downloadA;
+  expect(fileA.suggestedFilename()).toBe('causalchain-review-CC-SHIP-A-inv-e2e-0001.md');
+  const pathA = await fileA.path();
+  const markdownA = pathA ? await readFile(pathA, 'utf8') : '';
+  expect(markdownA).toContain('# CausalChain Review Package — CC-SHIP-A');
+  expect(markdownA).toContain('## Next Read-Only Check (Verification Step)');
+  expect(markdownA).toContain('## Remediation Proposal');
+  expect(investigationBodies).toEqual(['CC-SHIP-A']);
+
+  // Now investigate B and force B to fail.
+  await idInput.fill('CC-SHIP-B');
+  await page.getByRole('button', { name: 'Investigate shipment' }).click();
+  await expect(page.getByText('Investigation for CC-SHIP-B failed — no report generated')).toBeVisible();
+  await expect(pkgPanel).toBeHidden();
+  await expect(page.getByText('Previous report (CC-SHIP-A)')).toBeVisible();
+  expect(investigationBodies).toEqual(['CC-SHIP-A', 'CC-SHIP-B']);
+
+  // Reopening and exporting stays bound exclusively to CC-SHIP-A, never CC-SHIP-B.
+  await page.getByRole('button', { name: 'Review package (CC-SHIP-A)' }).click();
+  await expect(page.locator('[data-review-package="CC-SHIP-A"]')).toContainText(
+    'Bound to CC-SHIP-A.',
+  );
+
+  const downloadAfterFail = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Export Markdown (CC-SHIP-A)' }).click();
+  const fileAfterFail = await downloadAfterFail;
+  expect(fileAfterFail.suggestedFilename()).toBe('causalchain-review-CC-SHIP-A-inv-e2e-0001.md');
+  expect(fileAfterFail.suggestedFilename()).not.toContain('CC-SHIP-B');
+  const pathAfterFail = await fileAfterFail.path();
+  const markdownAfterFail = pathAfterFail ? await readFile(pathAfterFail, 'utf8') : '';
+  expect(markdownAfterFail).toContain('CC-SHIP-A');
+  expect(markdownAfterFail).not.toContain('CC-SHIP-B');
+  expect(investigationBodies).toEqual(['CC-SHIP-A', 'CC-SHIP-B']);
 });
