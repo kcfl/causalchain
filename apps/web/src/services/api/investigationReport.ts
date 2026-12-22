@@ -58,10 +58,23 @@ export interface ToolCallRecord {
   duration_ms: number;
 }
 
+export type ModelAttemptStatus = 'accepted' | 'failed' | 'timed_out';
+
+export interface ModelAttemptRecord {
+  provider: string;
+  model: string;
+  status: ModelAttemptStatus;
+  error_code: string | null;
+  duration_ms: number;
+}
+
 export interface ModelMetadata {
   provider: string;
   model: string;
   tool_calls: ToolCallRecord[];
+  attempts?: ModelAttemptRecord[];
+  total_deadline_seconds?: number | null;
+  elapsed_ms?: number | null;
 }
 
 export interface EvidenceRecord {
@@ -130,6 +143,7 @@ export type InvestigationErrorKind =
   | 'invalid_input'
   | 'model_unavailable'
   | 'invalid_model_output'
+  | 'investigation_timeout'
   | 'unreachable'
   | 'timeout'
   | 'invalid_response'
@@ -165,6 +179,8 @@ const VALID_STAGES = new Set<string>([
   'unknown',
 ]);
 const VALID_EVIDENCE_STATUSES = new Set<string>(['available', 'not_found', 'unavailable']);
+const VALID_ATTEMPT_STATUSES = new Set<string>(['accepted', 'failed', 'timed_out']);
+const UNSAFE_PATH_SEGMENTS = new Set<string>(['__proto__', 'constructor', 'prototype']);
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -290,6 +306,72 @@ function parseToolCall(value: unknown, knownRefs: Set<string>): ToolCallRecord |
   };
 }
 
+function parseModelAttempt(value: unknown): ModelAttemptRecord | null {
+  if (!isRecord(value)) return null;
+  if (
+    !isNonEmptyString(value.provider) ||
+    !isNonEmptyString(value.model) ||
+    typeof value.status !== 'string' ||
+    !VALID_ATTEMPT_STATUSES.has(value.status) ||
+    !isNullableString(value.error_code ?? null) ||
+    typeof value.duration_ms !== 'number' ||
+    !Number.isFinite(value.duration_ms) ||
+    value.duration_ms < 0
+  ) {
+    return null;
+  }
+  return {
+    provider: value.provider,
+    model: value.model,
+    status: value.status as ModelAttemptStatus,
+    error_code: (value.error_code ?? null) as string | null,
+    duration_ms: value.duration_ms,
+  };
+}
+
+export function resolveEvidenceFieldValue(
+  data: TrackingEvidenceResponse | null,
+  fieldPath: string,
+): { found: boolean; value: unknown } {
+  if (data === null) return { found: false, value: undefined };
+  const cleaned = fieldPath.trim();
+  if (!cleaned) return { found: false, value: undefined };
+  const segments = cleaned.split('.');
+  let current: unknown = data;
+  for (const segment of segments) {
+    if (!segment || UNSAFE_PATH_SEGMENTS.has(segment)) {
+      return { found: false, value: undefined };
+    }
+    if (Array.isArray(current)) {
+      if (!/^\d+$/.test(segment)) return { found: false, value: undefined };
+      const idx = Number(segment);
+      if (idx < 0 || idx >= current.length) return { found: false, value: undefined };
+      current = current[idx];
+      continue;
+    }
+    if (typeof current !== 'object' || current === null) {
+      return { found: false, value: undefined };
+    }
+    if (!Object.prototype.hasOwnProperty.call(current, segment)) {
+      return { found: false, value: undefined };
+    }
+    current = (current as Record<string, unknown>)[segment];
+  }
+  return { found: true, value: current };
+}
+
+export function formatCitationValue(value: unknown): string {
+  if (value === null) return 'null';
+  if (value === undefined) return 'undefined';
+  if (typeof value === 'boolean' || typeof value === 'number') return String(value);
+  if (typeof value === 'string') return JSON.stringify(value);
+  try {
+    return JSON.stringify(value);
+  } catch {
+    return String(value);
+  }
+}
+
 export function parseInvestigationReport(value: unknown): InvestigationReport | null {
   if (!isRecord(value)) return null;
   if (
@@ -333,6 +415,41 @@ export function parseInvestigationReport(value: unknown): InvestigationReport | 
     const parsedTc = parseToolCall(tc, knownRefs);
     if (!parsedTc) return null;
     toolCalls.push(parsedTc);
+  }
+
+  let attempts: ModelAttemptRecord[] | undefined;
+  if (value.model.attempts !== undefined) {
+    if (!Array.isArray(value.model.attempts)) return null;
+    attempts = [];
+    for (const item of value.model.attempts) {
+      const parsedAttempt = parseModelAttempt(item);
+      if (!parsedAttempt) return null;
+      attempts.push(parsedAttempt);
+    }
+  }
+
+  let totalDeadlineSeconds: number | null | undefined;
+  if (value.model.total_deadline_seconds !== undefined) {
+    const rawDeadline = value.model.total_deadline_seconds;
+    if (
+      rawDeadline !== null &&
+      (typeof rawDeadline !== 'number' || !Number.isFinite(rawDeadline) || rawDeadline <= 0)
+    ) {
+      return null;
+    }
+    totalDeadlineSeconds = rawDeadline;
+  }
+
+  let elapsedMs: number | null | undefined;
+  if (value.model.elapsed_ms !== undefined) {
+    const rawElapsed = value.model.elapsed_ms;
+    if (
+      rawElapsed !== null &&
+      (typeof rawElapsed !== 'number' || !Number.isFinite(rawElapsed) || rawElapsed < 0)
+    ) {
+      return null;
+    }
+    elapsedMs = rawElapsed;
   }
 
   if (!Array.isArray(value.findings) || value.findings.length === 0) return null;
@@ -415,6 +532,11 @@ export function parseInvestigationReport(value: unknown): InvestigationReport | 
       provider: value.model.provider,
       model: value.model.model,
       tool_calls: toolCalls,
+      ...(attempts !== undefined ? { attempts } : {}),
+      ...(totalDeadlineSeconds !== undefined
+        ? { total_deadline_seconds: totalDeadlineSeconds }
+        : {}),
+      ...(elapsedMs !== undefined ? { elapsed_ms: elapsedMs } : {}),
     },
     tracking_id: value.tracking_id,
     alert,
@@ -582,10 +704,23 @@ export async function runInvestigation(
     }
 
     if (response.status === 504) {
+      if (errorCode === 'INVESTIGATION_TIMEOUT') {
+        return {
+          ok: false,
+          kind: 'investigation_timeout',
+          statusCode: 504,
+          errorCode,
+          message:
+            detail ??
+            'The investigation reached its total deadline before returning a validated report.',
+          completedAt,
+        };
+      }
       return {
         ok: false,
         kind: 'unreachable',
         statusCode: 504,
+        errorCode,
         message: 'Local API proxy timed out reaching the investigator service.',
         completedAt,
       };

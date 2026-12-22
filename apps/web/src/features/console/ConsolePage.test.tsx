@@ -589,4 +589,220 @@ describe('ConsolePage', () => {
     expect(screen.getByText('LLM endpoint is not configured.')).toBeInTheDocument();
     expect(screen.getByText('MODEL_UNAVAILABLE')).toBeInTheDocument();
   });
+
+  it('displays resolved citation values (false, 0, null) and provider failover attempts', async () => {
+    const evidenceData = makeEvidenceFixture({
+      accepted: {
+        ...makeEvidenceFixture().accepted!,
+        outbox: {
+          ...(makeEvidenceFixture().accepted as { outbox: Record<string, unknown> }).outbox,
+          attempt_count: 0,
+        },
+      },
+      redis_consumer_group: {
+        scope: 'consumer_group_wide',
+        status: 'unavailable',
+        stream: 'causalchain:shipments:v1',
+        consumer_group: 'tracking-projector-v1',
+        pending_entries: null,
+        lag: null,
+        consumers: null,
+        error: 'timeout',
+      },
+    });
+    const reportFixture = {
+      schema_version: '1',
+      investigation_id: 'inv-cite-001',
+      generated_at: '2026-12-22T18:00:05Z',
+      mode: 'model_backed',
+      model: {
+        provider: 'nvidia_nemotron',
+        model: 'nvidia/nemotron-3.5-lightning-30b-a3b',
+        tool_calls: [
+          {
+            tool_name: 'get_tracking_evidence',
+            arguments: { tracking_id: 'CC-CITE-001' },
+            evidence_ref: 'ev-1',
+            status: 'available',
+            duration_ms: 15,
+          },
+        ],
+        attempts: [
+          {
+            provider: 'gemini',
+            model: 'gemini-3.8-flash',
+            status: 'failed',
+            error_code: 'http_429',
+            duration_ms: 35,
+          },
+          {
+            provider: 'nvidia_nemotron',
+            model: 'nvidia/nemotron-3.5-lightning-30b-a3b',
+            status: 'accepted',
+            error_code: null,
+            duration_ms: 1210,
+          },
+        ],
+        total_deadline_seconds: 60,
+        elapsed_ms: 1245,
+      },
+      tracking_id: 'CC-CITE-001',
+      alert: {
+        alert_id: 'alert-cite-001',
+        alert_type: 'STALE_TRACKING',
+        summary: DEFAULT_STALE_ALERT_SUMMARY,
+        source: 'operator-console',
+        triggered_at: '2026-12-22T18:00:00Z',
+        last_seen_sequence: null,
+        expected_max_age_seconds: null,
+      },
+      outcome: 'published_projection_trailing',
+      last_observed_stage: 'outbox_published',
+      evidence: [
+        {
+          ref_id: 'ev-1',
+          source: 'tracking_evidence_api',
+          tool_name: 'get_tracking_evidence',
+          target: '/api/v1/tracking/CC-CITE-001/evidence',
+          status: 'available',
+          http_status: 200,
+          observed_at: '2026-12-22T18:00:02Z',
+          collected_at: '2026-12-22T18:00:02.100Z',
+          error_code: null,
+          error_detail: null,
+          data: evidenceData,
+        },
+      ],
+      findings: [
+        {
+          id: 'f-1',
+          statement: 'Projection has not caught up and Redis counts are missing.',
+          certainty: 'observed',
+          evidence_refs: ['ev-1'],
+          field_paths: [
+            'comparison.projection_caught_up',
+            'accepted.outbox.attempt_count',
+            'redis_consumer_group.pending_entries',
+          ],
+        },
+      ],
+      alternative_explanations: [
+        {
+          id: 'alt-1',
+          explanation: 'Consumer processing may be delayed.',
+          why_not_proven: 'Redis metrics are unavailable.',
+          evidence_refs: ['ev-1'],
+          required_evidence: 'Direct worker health check.',
+        },
+      ],
+      uncertainty_notes: ['Redis consumer-group metrics unavailable.'],
+      next_check: {
+        action: 'Check worker health.',
+        rationale: 'Verify worker liveness.',
+        evidence_refs: ['ev-1'],
+        read_only: true,
+      },
+      safety: {
+        read_only_tools_only: true,
+        database_credentials_exposed_to_model: false,
+        automatic_remediation_performed: false,
+        allowed_tools: ['get_tracking_evidence'],
+      },
+    };
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((input: string | URL) => {
+        const url = String(input);
+        if (url.includes('/api/v1/investigations')) {
+          return Promise.resolve(
+            new Response(JSON.stringify(reportFixture), {
+              status: 200,
+              headers: { 'Content-Type': 'application/json' },
+            }),
+          );
+        }
+        return Promise.resolve(
+          new Response(JSON.stringify(makeSystemStatusBody()), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+        );
+      }),
+    );
+
+    renderConsole();
+    fireEvent.change(screen.getByLabelText('Investigation Tracking ID'), {
+      target: { value: 'CC-CITE-001' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Investigate shipment' }));
+
+    await waitFor(() => {
+      expect(screen.getByText('Published — projection trailing')).toBeInTheDocument();
+    });
+    expect(screen.getByText(/gemini\/gemini-3\.8-flash: failed \(http_429\)/i)).toBeInTheDocument();
+    expect(screen.getByText(/nvidia_nemotron\/nvidia\/nemotron-3\.5-lightning-30b-a3b: accepted/i)).toBeInTheDocument();
+    expect(screen.getByText('ev-1 · comparison.projection_caught_up')).toBeInTheDocument();
+    expect(screen.getByText('false')).toBeInTheDocument();
+    expect(screen.getByText('ev-1 · accepted.outbox.attempt_count')).toBeInTheDocument();
+    expect(screen.getByText('0')).toBeInTheDocument();
+    expect(screen.getByText('ev-1 · redis_consumer_group.pending_entries')).toBeInTheDocument();
+    expect(screen.getByText('null')).toBeInTheDocument();
+  });
+
+  it('shows deadline message for 504 INVESTIGATION_TIMEOUT and proxy message for gateway 504', async () => {
+    let calls = 0;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((input: string | URL) => {
+        const url = String(input);
+        if (url.includes('/api/v1/investigations')) {
+          calls += 1;
+          if (calls === 1) {
+            return Promise.resolve(
+              new Response(
+                JSON.stringify({
+                  detail: 'Investigation exceeded the 60s total deadline before returning a validated report.',
+                  error_code: 'INVESTIGATION_TIMEOUT',
+                }),
+                { status: 504, headers: { 'Content-Type': 'application/json' } },
+              ),
+            );
+          }
+          return Promise.resolve(
+            new Response('Gateway Timeout', {
+              status: 504,
+              headers: { 'Content-Type': 'text/plain' },
+            }),
+          );
+        }
+        return Promise.resolve(
+          new Response(JSON.stringify(makeSystemStatusBody()), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+        );
+      }),
+    );
+
+    renderConsole();
+    fireEvent.change(screen.getByLabelText('Investigation Tracking ID'), {
+      target: { value: 'CC-TIME-01' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Investigate shipment' }));
+
+    await waitFor(() => {
+      expect(screen.getByText('Investigation reached its deadline')).toBeInTheDocument();
+    });
+    expect(screen.getByText('INVESTIGATION_TIMEOUT')).toBeInTheDocument();
+    expect(screen.queryByText(/Local API proxy timed out/i)).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Investigate shipment' }));
+    await waitFor(() => {
+      expect(
+        screen.getByText('Local API proxy timed out reaching the investigator service.'),
+      ).toBeInTheDocument();
+    });
+    expect(screen.getByText('Investigation could not complete')).toBeInTheDocument();
+  });
 });

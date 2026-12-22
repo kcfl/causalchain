@@ -4,7 +4,9 @@ import { formatLatencyMs, formatUtcTimestamp } from '../../lib/format';
 import { validateTrackingId } from '../../services/api/tracking';
 import {
   DEFAULT_STALE_ALERT_SUMMARY,
+  formatCitationValue,
   formatOutcomeLabel,
+  resolveEvidenceFieldValue,
   runInvestigation,
   type InvestigationFetchResult,
   type InvestigationOutcome,
@@ -231,7 +233,9 @@ export function InvestigationReportSection() {
           <h3 className={styles.noticeTitle}>
             {isStaleReport
               ? 'Investigation re-run failed — showing previous report'
-              : 'Investigation could not complete'}
+              : errorInfo.kind === 'investigation_timeout'
+                ? 'Investigation reached its deadline'
+                : 'Investigation could not complete'}
           </h3>
           <p className={styles.noticeText}>{errorInfo.message}</p>
           <p className={styles.noticeMeta}>
@@ -308,7 +312,38 @@ export function InvestigationReportSection() {
                   {report.investigation_id}
                 </code>
               </span>
+              {report.model.elapsed_ms !== undefined && report.model.elapsed_ms !== null && (
+                <span>
+                  Elapsed: {formatLatencyMs(report.model.elapsed_ms)}
+                  {report.model.total_deadline_seconds
+                    ? ` / ${report.model.total_deadline_seconds}s budget`
+                    : ''}
+                </span>
+              )}
             </p>
+
+            {report.model.attempts && report.model.attempts.length > 0 && (
+              <div className={styles.attemptRow} data-model-attempts="true">
+                <span className={styles.attemptLabel}>Provider attempts:</span>
+                {report.model.attempts.map((attempt, idx) => (
+                  <code
+                    key={`${attempt.provider}-${attempt.model}-${idx}`}
+                    className={`${styles.mono} ${styles.attemptChip} ${
+                      attempt.status === 'accepted'
+                        ? styles.attemptAccepted
+                        : attempt.status === 'timed_out'
+                          ? styles.attemptTimedOut
+                          : styles.attemptFailed
+                    }`}
+                    translate="no"
+                  >
+                    {attempt.provider}/{attempt.model}: {attempt.status}
+                    {attempt.error_code ? ` (${attempt.error_code})` : ''} ·{' '}
+                    {formatLatencyMs(attempt.duration_ms)}
+                  </code>
+                ))}
+              </div>
+            )}
           </div>
 
           <div className={styles.evidenceCard} aria-labelledby="report-findings-title">
@@ -333,9 +368,40 @@ export function InvestigationReportSection() {
                   </div>
                   <p className={styles.reportStatement}>{finding.statement}</p>
                   {finding.field_paths.length > 0 && (
-                    <p className={styles.groupMeta} translate="no">
-                      Fields: {finding.field_paths.join(', ')}
-                    </p>
+                    <ul className={styles.citationList} aria-label="Cited field values">
+                      {finding.evidence_refs.flatMap((refId) => {
+                        const rec = report.evidence.find((item) => item.ref_id === refId);
+                        return finding.field_paths.map((fieldPath) => {
+                          const resolved = resolveEvidenceFieldValue(rec?.data ?? null, fieldPath);
+                          const displayValue = resolved.found
+                            ? formatCitationValue(resolved.value)
+                            : 'not found';
+                          return (
+                            <li
+                              key={`${refId}-${fieldPath}`}
+                              className={styles.citationItem}
+                              data-citation-item="true"
+                              data-citation-ref={refId}
+                              data-citation-path={fieldPath}
+                              data-citation-found={resolved.found ? 'true' : 'false'}
+                            >
+                              <code className={styles.mono} translate="no">
+                                {refId} · {fieldPath}
+                              </code>{' '}
+                              <span className={styles.citationEq}>=</span>{' '}
+                              <code
+                                className={`${styles.mono} ${
+                                  resolved.found ? styles.citationValue : styles.citationMissing
+                                }`}
+                                translate="no"
+                              >
+                                {displayValue}
+                              </code>
+                            </li>
+                          );
+                        });
+                      })}
+                    </ul>
                   )}
                 </li>
               ))}

@@ -1,8 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   DEFAULT_STALE_ALERT_SUMMARY,
+  formatCitationValue,
   formatOutcomeLabel,
   parseInvestigationReport,
+  resolveEvidenceFieldValue,
   runInvestigation,
   type InvestigationReport,
 } from './investigationReport';
@@ -291,5 +293,115 @@ describe('runInvestigation', () => {
     if (!rTimeout.ok) {
       expect(rTimeout.kind === 'timeout' || rTimeout.kind === 'unreachable').toBe(true);
     }
+  });
+
+  it('distinguishes backend 504 INVESTIGATION_TIMEOUT from gateway 504 proxy timeouts', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            detail: 'Investigation exceeded the 60s total deadline before returning a validated report.',
+            error_code: 'INVESTIGATION_TIMEOUT',
+          }),
+          { status: 504, headers: { 'Content-Type': 'application/json' } },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response('<html>Gateway Timeout</html>', {
+          status: 504,
+          headers: { 'Content-Type': 'text/html' },
+        }),
+      );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const backendDeadline = await runInvestigation('CC-DEAD-001');
+    expect(backendDeadline.ok).toBe(false);
+    if (!backendDeadline.ok) {
+      expect(backendDeadline.kind).toBe('investigation_timeout');
+      expect(backendDeadline.statusCode).toBe(504);
+      expect(backendDeadline.errorCode).toBe('INVESTIGATION_TIMEOUT');
+      expect(backendDeadline.message).toMatch(/deadline/i);
+      expect(backendDeadline.message).not.toMatch(/proxy/i);
+    }
+
+    const proxyTimeout = await runInvestigation('CC-GATE-001');
+    expect(proxyTimeout.ok).toBe(false);
+    if (!proxyTimeout.ok) {
+      expect(proxyTimeout.kind).toBe('unreachable');
+      expect(proxyTimeout.statusCode).toBe(504);
+      expect(proxyTimeout.errorCode).toBeUndefined();
+      expect(proxyTimeout.message).toBe(
+        'Local API proxy timed out reaching the investigator service.',
+      );
+    }
+  });
+
+  it('parses optional model attempt failover metadata and resolves citation values including false, 0, and null', () => {
+    const reportWithAttempts = makeReportFixture({
+      model: {
+        provider: 'nvidia_nemotron',
+        model: 'nvidia/nemotron-3.5-lightning-30b-a3b',
+        tool_calls: [
+          {
+            tool_name: 'get_tracking_evidence',
+            arguments: { tracking_id: 'CC-EVID-001' },
+            evidence_ref: 'ev-1',
+            status: 'available',
+            duration_ms: 14.2,
+          },
+        ],
+        attempts: [
+          {
+            provider: 'gemini',
+            model: 'gemini-3.8-flash',
+            status: 'failed',
+            error_code: 'http_429',
+            duration_ms: 42.1,
+          },
+          {
+            provider: 'nvidia_nemotron',
+            model: 'nvidia/nemotron-3.5-lightning-30b-a3b',
+            status: 'accepted',
+            error_code: null,
+            duration_ms: 14270.4,
+          },
+        ],
+        total_deadline_seconds: 60,
+        elapsed_ms: 14312.5,
+      },
+    });
+    const parsed = parseInvestigationReport(reportWithAttempts);
+    expect(parsed?.model.attempts).toHaveLength(2);
+    expect(parsed?.model.attempts?.[0]?.error_code).toBe('http_429');
+    expect(parsed?.model.total_deadline_seconds).toBe(60);
+
+    const data = reportWithAttempts.evidence[0]!.data!;
+    data.redis_consumer_group.pending_entries = null;
+    data.accepted!.outbox!.attempt_count = 0;
+
+    expect(resolveEvidenceFieldValue(data, 'comparison.projection_caught_up')).toEqual({
+      found: true,
+      value: false,
+    });
+    expect(formatCitationValue(false)).toBe('false');
+    expect(resolveEvidenceFieldValue(data, 'accepted.outbox.attempt_count')).toEqual({
+      found: true,
+      value: 0,
+    });
+    expect(formatCitationValue(0)).toBe('0');
+    expect(resolveEvidenceFieldValue(data, 'redis_consumer_group.pending_entries')).toEqual({
+      found: true,
+      value: null,
+    });
+    expect(formatCitationValue(null)).toBe('null');
+    expect(resolveEvidenceFieldValue(data, 'accepted.outbox.status')).toEqual({
+      found: true,
+      value: 'PUBLISHED',
+    });
+    expect(formatCitationValue('PUBLISHED')).toBe('"PUBLISHED"');
+    expect(resolveEvidenceFieldValue(data, 'missing.field').found).toBe(false);
+    expect(resolveEvidenceFieldValue(data, '__proto__.polluted').found).toBe(false);
+    expect(resolveEvidenceFieldValue(data, 'constructor.name').found).toBe(false);
   });
 });

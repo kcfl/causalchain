@@ -113,7 +113,10 @@ function makeReport(trackingId: string) {
         statement: 'Scan 3 was accepted and published, while tracking projection remains at scan 2.',
         certainty: 'observed',
         evidence_refs: ['ev-1'],
-        field_paths: ['comparison.accepted_sequence', 'comparison.projected_sequence'],
+        field_paths: [
+          'comparison.projection_caught_up',
+          'redis_consumer_group.pending_entries',
+        ],
       },
     ],
     alternative_explanations: [
@@ -190,6 +193,12 @@ test('console investigation renders cited report, jumps to evidence record, and 
     page.getByText('Scan 3 was accepted and published, while tracking projection remains at scan 2.'),
   ).toBeVisible();
   await expect(page.getByText(/pending=null · lag=null · consumers=null/i)).toBeVisible();
+  await expect(
+    page.locator('[data-citation-path="comparison.projection_caught_up"]'),
+  ).toContainText('ev-1 · comparison.projection_caught_up = false');
+  await expect(
+    page.locator('[data-citation-path="redis_consumer_group.pending_entries"]'),
+  ).toContainText('ev-1 · redis_consumer_group.pending_entries = null');
 
   // Follow citation chip to evidence record
   await page.getByRole('button', { name: 'Jump to evidence ev-1' }).first().click();

@@ -860,3 +860,72 @@
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+.attemptRow {
+  margin-top: 4px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  font-size: 0.75rem;
+}
+
+.attemptLabel {
+  color: var(--console-ink-muted);
+}
+
+.attemptChip {
+  padding: 2px 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--console-border-strong);
+  background: var(--console-bg);
+  overflow-wrap: anywhere;
+}
+
+.attemptAccepted {
+  border-color: rgba(92, 200, 255, 0.45);
+  color: var(--status-healthy);
+}
+
+.attemptFailed {
+  border-color: rgba(240, 180, 73, 0.45);
+  color: var(--status-warning);
+}
+
+.attemptTimedOut {
+  border-color: rgba(240, 108, 108, 0.45);
+  color: var(--status-critical);
+}
+
+.citationList {
+  margin: 2px 0 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.citationItem {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 6px;
+  font-size: 0.78125rem;
+  line-height: 1.4;
+  color: var(--console-ink-muted);
+  overflow-wrap: anywhere;
+}
+
+.citationEq {
+  color: var(--console-ink-muted);
+}
+
+.citationValue {
+  color: var(--console-ink);
+  font-weight: 600;
+}
+
+.citationMissing {
+  color: var(--status-warning);
+}
