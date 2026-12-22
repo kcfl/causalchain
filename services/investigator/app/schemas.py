@@ -314,6 +314,125 @@ def derive_expected_outcome(
     return ("insufficient_evidence", "unknown", notes)
 
 
+def build_observed_findings(evidence_records: list[EvidenceRecord]) -> list[EvidenceFinding]:
+    """Derive authoritative operator-facing findings directly from collected evidence."""
+    available = [rec for rec in evidence_records if rec.status == "available" and rec.data]
+    if not available:
+        rec = evidence_records[-1]
+        return [
+            EvidenceFinding(
+                id="f-1",
+                statement=(
+                    f"Evidence source reported status={rec.status} "
+                    f"(error_code={rec.error_code or 'none'}); "
+                    "sequence comparison is unavailable."
+                ),
+                certainty="uncertain",
+                evidence_refs=[rec.ref_id],
+                field_paths=[
+                    f"{rec.ref_id}:status",
+                    f"{rec.ref_id}:error_code",
+                    f"{rec.ref_id}:http_status",
+                ],
+            )
+        ]
+
+    rec = available[-1]
+    ref = rec.ref_id
+    data = rec.data or {}
+    comparison = data.get("comparison") or {}
+    accepted = data.get("accepted")
+    projection = data.get("projection")
+    outbox = accepted.get("outbox") if isinstance(accepted, dict) else None
+    outbox_status = outbox.get("status") if isinstance(outbox, dict) else None
+
+    acc_seq = comparison.get("accepted_sequence")
+    proj_seq = comparison.get("projected_sequence")
+    lag = comparison.get("projection_lag_events")
+    caught_up = comparison.get("projection_caught_up")
+
+    field_paths = [
+        f"{ref}:data.comparison.accepted_sequence",
+        f"{ref}:data.comparison.projected_sequence",
+        f"{ref}:data.comparison.projection_lag_events",
+        f"{ref}:data.comparison.projection_caught_up",
+    ]
+    if projection is None:
+        field_paths.append(f"{ref}:data.projection")
+    if isinstance(accepted, dict) and isinstance(outbox, dict):
+        field_paths.append(f"{ref}:data.accepted.outbox.status")
+    elif isinstance(accepted, dict):
+        field_paths.append(f"{ref}:data.accepted.outbox")
+    else:
+        field_paths.append(f"{ref}:data.accepted")
+
+    if outbox_status:
+        outbox_clause = f" Outbox status is {outbox_status}."
+    elif accepted is not None:
+        outbox_clause = " Outbox evidence is unavailable."
+    else:
+        outbox_clause = ""
+
+    unit = "event" if lag == 1 else "events"
+    certainty: Literal["observed", "uncertain"] = "observed"
+    if caught_up is True:
+        statement = (
+            f"Accepted sequence {acc_seq} matches projected sequence {proj_seq} "
+            f"(projection_caught_up=true).{outbox_clause}"
+        )
+    elif caught_up is False and proj_seq is None:
+        statement = (
+            f"Accepted sequence {acc_seq} has not been projected yet "
+            f"(projected sequence is null, lag={lag} {unit}, "
+            f"projection_caught_up=false).{outbox_clause}"
+        )
+    elif caught_up is False and acc_seq is not None and proj_seq is not None:
+        statement = (
+            f"Accepted sequence {acc_seq} is ahead of projected sequence {proj_seq} "
+            f"(lag={lag} {unit}, projection_caught_up=false).{outbox_clause}"
+        )
+    else:
+        certainty = "uncertain"
+        statement = (
+            f"Sequence comparison is incomplete (accepted_sequence={acc_seq}, "
+            f"projected_sequence={proj_seq}, projection_caught_up={caught_up}).{outbox_clause}"
+        )
+
+    findings = [
+        EvidenceFinding(
+            id="f-1",
+            statement=statement,
+            certainty=certainty,
+            evidence_refs=[ref],
+            field_paths=field_paths,
+        )
+    ]
+
+    redis_group = data.get("redis_consumer_group") or {}
+    if redis_group.get("status") == "unavailable":
+        err = redis_group.get("error") or "unavailable"
+        findings.append(
+            EvidenceFinding(
+                id="f-2",
+                statement=(
+                    f"Redis consumer-group metrics are unavailable (error={err}); "
+                    "group-wide counts remain null and were not coerced to zero."
+                ),
+                certainty="uncertain",
+                evidence_refs=[ref],
+                field_paths=[
+                    f"{ref}:data.redis_consumer_group.status",
+                    f"{ref}:data.redis_consumer_group.error",
+                    f"{ref}:data.redis_consumer_group.pending_entries",
+                    f"{ref}:data.redis_consumer_group.lag",
+                    f"{ref}:data.redis_consumer_group.consumers",
+                ],
+            )
+        )
+
+    return findings
+
+
 def has_unsupported_stopped_worker_claim(statement: str) -> bool:
     """Return True if a statement positively asserts a stopped/crashed worker."""
     for match in _STOPPED_WORKER_CLAIM_RE.finditer(statement):

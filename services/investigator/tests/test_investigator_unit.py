@@ -702,7 +702,12 @@ async def test_field_citations_accept_recorded_null_values(
     report = await TrackingInvestigator(evidence_tool=tool, llm_client=llm).investigate(
         _request("CC-NULL-001")
     )
-    assert report.findings[0].field_paths == field_paths
+    all_report_fields = [fp for item in report.findings for fp in item.field_paths]
+    if ev_kwargs.get("projected_seq") is None:
+        assert "ev-1:data.projection" in all_report_fields
+    if ev_kwargs.get("redis_status") == "unavailable":
+        assert "ev-1:data.redis_consumer_group.lag" in all_report_fields
+        assert "ev-1:data.redis_consumer_group.error" in all_report_fields
 
 
 async def test_field_citations_allow_evidence_source_availability_and_error() -> None:
@@ -1327,3 +1332,128 @@ def test_system_prompt_caught_up_example_is_schema_and_citation_valid() -> None:
     assert notes == [
         "Upstream scanner activity and alert thresholds are not included in this evidence."
     ]
+
+
+async def test_cc218902_lagging_comparison_overrides_contradictory_model_finding() -> None:
+    tool = TrackingEvidenceTool(
+        "http://evidence.local",
+        transport=_make_mock_evidence_transport(
+            200,
+            _evidence_payload(
+                "CC-218902",
+                accepted_seq=2,
+                outbox_status="PUBLISHED",
+                projected_seq=1,
+                same_event=False,
+                lag=1,
+            ),
+        ),
+    )
+    contradictory_draft = _draft_json(
+        outcome="published_projection_trailing",
+        stage="outbox_published",
+        statement="Accepted sequence 2 matches projected sequence 1.",
+        field_paths=[
+            "ev-1:data.comparison.accepted_sequence",
+            "ev-1:data.comparison.projected_sequence",
+            "ev-1:data.comparison.projection_caught_up",
+        ],
+    )
+    contradictory_draft["alternative_explanations"][0]["explanation"] = (
+        "Consumer may be stalled or slow behind earlier stream entries."
+    )
+    contradictory_draft["next_check"]["action"] = (
+        "Inspect tracking-worker health and logs (read-only)."
+    )
+    llm = ChatCompletionsClient(
+        provider="nvidia_nemotron",
+        base_url="http://nvidia.local/v1",
+        model="nemotron-fixture",
+        transport=_make_mock_llm_transport(contradictory_draft, tracking_id="CC-218902"),
+    )
+    app = create_app(settings=Settings(), evidence_tool=tool, llm_client=llm)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        resp = await client.post(
+            "/api/v1/investigations",
+            json=_request("CC-218902").model_dump(mode="json"),
+        )
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["outcome"] == "published_projection_trailing"
+    assert body["last_observed_stage"] == "outbox_published"
+    finding = body["findings"][0]
+    assert finding["statement"] == (
+        "Accepted sequence 2 is ahead of projected sequence 1 "
+        "(lag=1 event, projection_caught_up=false). Outbox status is PUBLISHED."
+    )
+    assert "matches" not in finding["statement"].lower()
+    assert finding["field_paths"] == [
+        "ev-1:data.comparison.accepted_sequence",
+        "ev-1:data.comparison.projected_sequence",
+        "ev-1:data.comparison.projection_lag_events",
+        "ev-1:data.comparison.projection_caught_up",
+        "ev-1:data.accepted.outbox.status",
+    ]
+    # Model stays responsible for hypotheses, uncertainty, and the proposed human check.
+    assert body["alternative_explanations"][0]["explanation"] == (
+        "Consumer may be stalled or slow behind earlier stream entries."
+    )
+    assert body["next_check"]["action"] == "Inspect tracking-worker health and logs (read-only)."
+    assert "stopped worker" in " ".join(body["uncertainty_notes"]).lower()
+
+
+async def test_genuine_two_of_two_match_reports_matched_sequences() -> None:
+    tool = TrackingEvidenceTool(
+        "http://evidence.local",
+        transport=_make_mock_evidence_transport(
+            200,
+            _evidence_payload(
+                "CC-MATCH-22",
+                accepted_seq=2,
+                outbox_status="PUBLISHED",
+                projected_seq=2,
+                same_event=True,
+                lag=0,
+                occurred_at="2020-01-15T10:00:00Z",
+            ),
+        ),
+    )
+    misleading_draft = _draft_json(
+        outcome="caught_up",
+        stage="projected",
+        statement="Accepted sequence 2 is behind projected sequence 2.",
+        field_paths=[
+            "ev-1:data.comparison.accepted_sequence",
+            "ev-1:data.comparison.projected_sequence",
+            "ev-1:data.comparison.projection_caught_up",
+        ],
+    )
+    llm = ChatCompletionsClient(
+        provider="nvidia_nemotron",
+        base_url="http://nvidia.local/v1",
+        model="nemotron-fixture",
+        transport=_make_mock_llm_transport(misleading_draft, tracking_id="CC-MATCH-22"),
+    )
+    app = create_app(settings=Settings(), evidence_tool=tool, llm_client=llm)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        resp = await client.post(
+            "/api/v1/investigations",
+            json=_request("CC-MATCH-22").model_dump(mode="json"),
+        )
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["outcome"] == "caught_up"
+    assert body["last_observed_stage"] == "projected"
+    finding = body["findings"][0]
+    assert finding["statement"] == (
+        "Accepted sequence 2 matches projected sequence 2 "
+        "(projection_caught_up=true). Outbox status is PUBLISHED."
+    )
+    assert "ahead" not in finding["statement"].lower()
+    assert "behind" not in finding["statement"].lower()

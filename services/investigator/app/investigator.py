@@ -31,6 +31,7 @@ from app.schemas import (
     ModelReportDraft,
     SafetyBoundary,
     ToolCallRecord,
+    build_observed_findings,
     validate_report_draft,
     validate_tracking_id,
 )
@@ -517,7 +518,7 @@ class TrackingInvestigator:
                 outcome=outcome,
                 last_observed_stage=stage,
                 evidence=evidence_records,
-                findings=draft.findings,
+                findings=build_observed_findings(evidence_records),
                 alternative_explanations=draft.alternative_explanations,
                 uncertainty_notes=uncertainty_notes,
                 next_check=draft.next_check,
