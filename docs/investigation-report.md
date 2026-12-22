@@ -13,7 +13,7 @@ Companion health endpoints:
 - **Physical credential isolation**: `services/investigator` receives zero PostgreSQL credentials, zero Redis URLs, no Docker socket, and no shell/system-control tools.
 - **Single read-only tool exposed to the model**: `get_tracking_evidence(tracking_id)` — calls the merged `GET /api/v1/tracking/{tracking_id}/evidence` endpoint over HTTP with strict `tracking_id` validation (`^[A-Z0-9][A-Z0-9_-]{2,63}$`).
 - **Provider-independent LLM chain (Gemini first, NVIDIA Nemotron fallback)**: Uses OpenAI-compatible `/chat/completions` endpoints configured via `INVESTIGATOR_LLM_*` (primary, default provider `gemini`) and optional `INVESTIGATOR_FALLBACK_LLM_*` (fallback, default provider `nvidia_nemotron`). If the primary fails with a provider availability error (e.g., `http_429`, `timeout`, `unreachable`, `http_5xx`), the workflow fails over to the fallback **only within the remaining total deadline**, records every attempt in `model.attempts`, and records the accepted provider/model in `model.provider` and `model.model`. Never commits keys, logs auth headers, or returns raw provider errors.
-- **Coordinated deadline budget (60s backend vs 70s browser)**: A single monotonic `INVESTIGATOR_TOTAL_TIMEOUT_SECONDS` (default **`60.0`**) bounds the entire investigation — tool calls, follow-up model turns, and provider failover combined. Every LLM call (`min(INVESTIGATOR_LLM_TIMEOUT_SECONDS, remaining)`) and evidence call (`min(INVESTIGATOR_EVIDENCE_TIMEOUT_SECONDS, remaining)`) is capped by remaining budget, and expiry returns sanitized HTTP `504 INVESTIGATION_TIMEOUT`. Laptop A should keep its browser/request timeout at **`70 s`** (`10 s` margin above the backend hard stop) so the browser always receives either the report or a clear terminal error within its timeout.
+- **Coordinated deadline budget (60s backend vs 70s browser)**: A single monotonic `INVESTIGATOR_TOTAL_TIMEOUT_SECONDS` (default **`60.0`**) bounds the entire investigation — tool calls, follow-up model turns, and provider failover combined. When a fallback provider is configured, the primary attempt is bounded to `min(INVESTIGATOR_PRIMARY_TIMEOUT_SECONDS, remaining / 2)` (default **`20.0 s`**) so at least `40 s` remain for the fallback's tool call and report turn. Every LLM call and evidence call is capped by its active remaining budget, and overall expiry returns sanitized HTTP `504 INVESTIGATION_TIMEOUT`. Laptop A should keep its browser/request timeout at **`70 s`** (`10 s` margin above the backend hard stop) so the browser always receives either the report or a clear terminal error within its timeout.
 - **No fabricated diagnoses**: If the configured model is missing or unreachable, the endpoint returns HTTP `503` (`MODEL_UNAVAILABLE`) instead of synthesizing a canned diagnosis.
 - **No automatic remediation**: Reports prepare one concrete read-only `next_check` for a human operator.
 
@@ -111,10 +111,10 @@ Companion health endpoints:
       "certainty": "observed",
       "evidence_refs": ["ev-1"],
       "field_paths": [
-        "accepted.sequence",
-        "accepted.outbox.status",
-        "projection.sequence",
-        "comparison.projection_caught_up"
+        "ev-1:data.accepted.sequence",
+        "ev-1:data.accepted.outbox.status",
+        "ev-1:data.projection.sequence",
+        "ev-1:data.comparison.projection_caught_up"
       ]
     }
   ],
@@ -167,8 +167,9 @@ Note on partial unavailability:
 Before returning HTTP `200`, the service programmatically enforces:
 1. At least one real `get_tracking_evidence` call ran during the investigation.
 2. Every `evidence_refs` ID in `findings`, `alternative_explanations`, and `next_check` matches a `ref_id` present in `evidence` from that same run (hallucinated citations are rejected).
-3. `outcome` and `last_observed_stage` match the collected evidence record (the model cannot misclassify a lagging scan as caught up, a caught-up old scan as lagging, or an unavailable API as a confirmed diagnosis).
-4. `next_check.read_only` is `true`, and `safety` asserts the enforced boundary.
+3. Every `observed` finding includes at least one qualified `field_paths` entry in `<ref_id>:<dotted.path>` format (e.g. `ev-1:status`, `ev-1:error_code`, `ev-1:data.accepted.outbox.status`, `ev-1:data.projection`) where `<ref_id>` is listed in that finding's `evidence_refs` and `<dotted.path>` resolves in that `EvidenceRecord` (recorded `null` values are allowed; empty, unqualified, nonexistent, or uncited-record paths are rejected).
+4. `outcome` and `last_observed_stage` match the collected evidence record (the model cannot misclassify a lagging scan as caught up, a caught-up old scan as lagging, or an unavailable API as a confirmed diagnosis).
+5. `next_check.read_only` is `true`, and `safety` asserts the enforced boundary.
 
 ## HTTP Error Codes
 

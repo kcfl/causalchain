@@ -146,6 +146,7 @@ def create_app(
         llm_clients=clients,
         max_tool_rounds=cfg.max_tool_rounds,
         total_timeout_seconds=cfg.total_timeout_seconds,
+        primary_timeout_seconds=cfg.primary_timeout_seconds,
     )
 
     application = FastAPI(

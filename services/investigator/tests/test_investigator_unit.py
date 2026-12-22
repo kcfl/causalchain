@@ -126,10 +126,14 @@ def _draft_json(
     statement: str = "Observed state based strictly on collected evidence.",
     certainty: str = "observed",
     evidence_refs: list[str] | None = None,
+    field_paths: list[str] | None = None,
     read_only: bool = True,
     uncertainty_notes: list[str] | None = None,
 ) -> dict[str, Any]:
     refs = evidence_refs if evidence_refs is not None else ["ev-1"]
+    resolved_fields = (
+        field_paths if field_paths is not None else [f"{refs[0]}:status"] if refs else []
+    )
     return {
         "outcome": outcome,
         "last_observed_stage": stage,
@@ -139,7 +143,7 @@ def _draft_json(
                 "statement": statement,
                 "certainty": certainty,
                 "evidence_refs": refs,
-                "field_paths": ["comparison.projection_caught_up"],
+                "field_paths": resolved_fields,
             }
         ],
         "alternative_explanations": [
@@ -627,9 +631,10 @@ def test_default_provider_order_and_coordinated_deadline_budget() -> None:
     assert cfg.llm_provider == "gemini"
     assert cfg.fallback_llm_provider == "nvidia_nemotron"
     assert cfg.llm_timeout_seconds == 60.0
+    assert cfg.primary_timeout_seconds == 20.0
     assert cfg.total_timeout_seconds == 60.0
-    # Backend deadline must stay strictly inside the coordinated 70s browser timeout.
-    assert cfg.total_timeout_seconds < 70.0
+    # Primary leaves time for fallback inside the single 60s budget (< 70s browser timeout).
+    assert cfg.primary_timeout_seconds < cfg.total_timeout_seconds < 70.0
 
     fb_only = Settings(
         fallback_llm_base_url="https://integrate.api.nvidia.com/v1",
@@ -638,6 +643,216 @@ def test_default_provider_order_and_coordinated_deadline_budget() -> None:
     assert fb_only.has_primary_llm_config is False
     assert fb_only.has_fallback_llm_config is True
     assert fb_only.has_llm_config is True
+
+
+@pytest.mark.parametrize(
+    ("ev_kwargs", "field_paths"),
+    [
+        # Null projection and null published_at on PENDING outbox are valid recorded fields.
+        (
+            {"accepted_seq": 1, "outbox_status": "PENDING", "projected_seq": None},
+            ["ev-1:data.projection", "ev-1:data.accepted.outbox.published_at"],
+        ),
+        # Null Redis metrics on unavailable Redis are valid recorded fields.
+        (
+            {
+                "accepted_seq": 3,
+                "outbox_status": "PUBLISHED",
+                "projected_seq": 2,
+                "redis_status": "unavailable",
+                "redis_error": "timeout",
+            },
+            ["ev-1:data.redis_consumer_group.lag", "ev-1:data.redis_consumer_group.error"],
+        ),
+    ],
+)
+async def test_field_citations_accept_recorded_null_values(
+    ev_kwargs: dict[str, Any],
+    field_paths: list[str],
+) -> None:
+    expected_outcome = (
+        "awaiting_publication"
+        if ev_kwargs.get("outbox_status") == "PENDING"
+        else "published_projection_trailing"
+    )
+    expected_stage = (
+        "outbox_pending" if expected_outcome == "awaiting_publication" else "outbox_published"
+    )
+    tool = TrackingEvidenceTool(
+        "http://evidence.local",
+        transport=_make_mock_evidence_transport(200, _evidence_payload("CC-NULL-001", **ev_kwargs)),
+    )
+    llm = ChatCompletionsClient(
+        provider="gemini",
+        base_url="http://llm.local/v1",
+        model="gemini-fixture",
+        transport=_make_mock_llm_transport(
+            _draft_json(
+                outcome=expected_outcome,
+                stage=expected_stage,
+                statement="Recorded nullable fields are explicitly cited.",
+                field_paths=field_paths,
+            ),
+            tracking_id="CC-NULL-001",
+        ),
+    )
+    report = await TrackingInvestigator(evidence_tool=tool, llm_client=llm).investigate(
+        _request("CC-NULL-001")
+    )
+    assert report.findings[0].field_paths == field_paths
+
+
+async def test_field_citations_allow_evidence_source_availability_and_error() -> None:
+    tool = TrackingEvidenceTool(
+        "http://evidence.local",
+        transport=_make_mock_evidence_transport(
+            503,
+            {"detail": "Evidence store timeout.", "error_code": "DATABASE_TIMEOUT"},
+        ),
+    )
+    llm = ChatCompletionsClient(
+        provider="gemini",
+        base_url="http://llm.local/v1",
+        model="gemini-fixture",
+        transport=_make_mock_llm_transport(
+            _draft_json(
+                outcome="insufficient_evidence",
+                stage="unknown",
+                statement="Evidence source returned unavailable with DATABASE_TIMEOUT.",
+                field_paths=["ev-1:status", "ev-1:error_code", "ev-1:http_status"],
+            ),
+            tracking_id="CC-ERR-001",
+        ),
+    )
+    report = await TrackingInvestigator(evidence_tool=tool, llm_client=llm).investigate(
+        _request("CC-ERR-001")
+    )
+    assert report.outcome == "insufficient_evidence"
+    assert report.findings[0].field_paths == ["ev-1:status", "ev-1:error_code", "ev-1:http_status"]
+
+
+@pytest.mark.parametrize(
+    ("bad_field_paths", "ev_kwargs", "expected_reason"),
+    [
+        ([], {}, "empty_field_paths:findings[1]"),
+        ([""], {}, "invalid_field_citation:findings[1]"),
+        (["data.accepted.sequence"], {}, "invalid_field_citation:findings[1]"),
+        (["ev-1:"], {}, "invalid_field_citation:findings[1]"),
+        (["ev-1:data..accepted"], {}, "invalid_field_citation:findings[1]"),
+        (["ev-1:data.accepted.nonexistent"], {}, "nonexistent_field_path:findings[1]"),
+        (
+            ["ev-1:data.projection.sequence"],
+            {"accepted_seq": 1, "outbox_status": "PENDING", "projected_seq": None},
+            "nonexistent_field_path:findings[1]",
+        ),
+        (["ev-99:status"], {}, "unknown_field_record:findings[1]"),
+    ],
+)
+async def test_field_citations_reject_invalid_or_nonexistent_paths(
+    bad_field_paths: list[str],
+    ev_kwargs: dict[str, Any],
+    expected_reason: str,
+) -> None:
+    tool = TrackingEvidenceTool(
+        "http://evidence.local",
+        transport=_make_mock_evidence_transport(200, _evidence_payload("CC-BADF-001", **ev_kwargs)),
+    )
+    expected_outcome = (
+        "awaiting_publication"
+        if ev_kwargs.get("outbox_status") == "PENDING"
+        else "published_projection_trailing"
+    )
+    expected_stage = (
+        "outbox_pending" if expected_outcome == "awaiting_publication" else "outbox_published"
+    )
+    llm = ChatCompletionsClient(
+        provider="gemini",
+        base_url="http://llm.local/v1",
+        model="gemini-fixture",
+        transport=_make_mock_llm_transport(
+            _draft_json(
+                outcome=expected_outcome,
+                stage=expected_stage,
+                field_paths=bad_field_paths,
+            ),
+            tracking_id="CC-BADF-001",
+        ),
+    )
+    app = create_app(settings=Settings(), evidence_tool=tool, llm_client=llm)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        resp = await client.post(
+            "/api/v1/investigations",
+            json=_request("CC-BADF-001").model_dump(mode="json"),
+        )
+    assert resp.status_code == 502
+    assert resp.json()["error_code"] == "INVALID_MODEL_OUTPUT"
+    assert expected_reason in resp.json()["detail"]
+
+
+async def test_field_citations_reject_path_belonging_only_to_uncited_record() -> None:
+    turn = 0
+
+    async def two_calls_then_uncited_field(_request: httpx.Request) -> httpx.Response:
+        nonlocal turn
+        turn += 1
+        if turn <= 2:
+            return httpx.Response(
+                200,
+                json={
+                    "choices": [
+                        {
+                            "message": {
+                                "role": "assistant",
+                                "content": None,
+                                "tool_calls": [
+                                    {
+                                        "id": f"call-{turn}",
+                                        "type": "function",
+                                        "function": {
+                                            "name": "get_tracking_evidence",
+                                            "arguments": json.dumps({"tracking_id": "CC-TWO-001"}),
+                                        },
+                                    }
+                                ],
+                            }
+                        }
+                    ]
+                },
+            )
+        draft = _draft_json(
+            outcome="published_projection_trailing",
+            stage="outbox_published",
+            evidence_refs=["ev-1"],
+            field_paths=["ev-2:status"],
+        )
+        return httpx.Response(
+            200,
+            json={"choices": [{"message": {"role": "assistant", "content": json.dumps(draft)}}]},
+        )
+
+    tool = TrackingEvidenceTool(
+        "http://evidence.local",
+        transport=_make_mock_evidence_transport(200, _evidence_payload("CC-TWO-001")),
+    )
+    llm = ChatCompletionsClient(
+        provider="gemini",
+        base_url="http://llm.local/v1",
+        model="gemini-fixture",
+        transport=httpx.MockTransport(two_calls_then_uncited_field),
+    )
+    app = create_app(settings=Settings(), evidence_tool=tool, llm_client=llm)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        resp = await client.post(
+            "/api/v1/investigations",
+            json=_request("CC-TWO-001").model_dump(mode="json"),
+        )
+    assert resp.status_code == 502
+    assert resp.json()["error_code"] == "INVALID_MODEL_OUTPUT"
+    assert "uncited_field_record:findings[1]" in resp.json()["detail"]
 
 
 async def test_gemini_429_fails_over_to_nemotron_and_records_accepted_provider() -> None:
@@ -754,21 +969,14 @@ async def test_gemini_429_to_invalid_nemotron_citation_returns_sanitized_502() -
     assert "unknown_citations:findings[1]" in resp.json()["detail"]
 
 
-async def test_total_deadline_stops_hung_primary_before_fallback_and_returns_504() -> None:
-    fallback_called = False
-
+async def test_hung_primary_times_out_within_budget_and_nvidia_succeeds() -> None:
     async def slow_primary(_request: httpx.Request) -> httpx.Response:
-        await asyncio.sleep(2.0)
-        return httpx.Response(200, json={})
-
-    async def spy_fallback(_request: httpx.Request) -> httpx.Response:
-        nonlocal fallback_called
-        fallback_called = True
+        await asyncio.sleep(5.0)
         return httpx.Response(200, json={})
 
     tool = TrackingEvidenceTool(
         "http://evidence.local",
-        transport=_make_mock_evidence_transport(200, _evidence_payload("CC-DEADLINE-1")),
+        transport=_make_mock_evidence_transport(200, _evidence_payload("CC-HUNG-OK")),
     )
     primary = ChatCompletionsClient(
         provider="gemini",
@@ -782,26 +990,97 @@ async def test_total_deadline_stops_hung_primary_before_fallback_and_returns_504
         base_url="http://nvidia.local/v1",
         model="nemotron-fixture",
         timeout_seconds=60.0,
-        transport=httpx.MockTransport(spy_fallback),
+        transport=_make_mock_llm_transport(
+            _draft_json(
+                outcome="published_projection_trailing",
+                stage="outbox_published",
+                statement="Scan 3 is published while tracking remains at scan 2.",
+                field_paths=["ev-1:data.accepted.outbox.status", "ev-1:data.projection.sequence"],
+            ),
+            tracking_id="CC-HUNG-OK",
+        ),
     )
     app = create_app(
-        settings=Settings(total_timeout_seconds=0.2, evidence_timeout_seconds=0.1),
+        settings=Settings(
+            total_timeout_seconds=0.8,
+            primary_timeout_seconds=0.15,
+            evidence_timeout_seconds=0.2,
+        ),
         evidence_tool=tool,
         llm_clients=[primary, fallback],
     )
     started = time.monotonic()
-    # Simulated browser client timeout strictly exceeds backend total deadline.
     async with httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app), base_url="http://test", timeout=1.5
+        transport=httpx.ASGITransport(app=app), base_url="http://test", timeout=2.0
     ) as client:
         resp = await client.post(
             "/api/v1/investigations",
-            json=_request("CC-DEADLINE-1").model_dump(mode="json"),
+            json=_request("CC-HUNG-OK").model_dump(mode="json"),
+        )
+    elapsed = time.monotonic() - started
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["model"]["provider"] == "nvidia_nemotron"
+    assert body["model"]["model"] == "nemotron-fixture"
+    assert [(a["provider"], a["status"], a["error_code"]) for a in body["model"]["attempts"]] == [
+        ("gemini", "timed_out", "timeout"),
+        ("nvidia_nemotron", "accepted", None),
+    ]
+    assert elapsed < 0.8
+
+
+async def test_both_providers_timing_out_returns_sanitized_504() -> None:
+    calls: list[str] = []
+
+    async def hang_gemini(_request: httpx.Request) -> httpx.Response:
+        calls.append("gemini")
+        await asyncio.sleep(5.0)
+        return httpx.Response(200, json={})
+
+    async def hang_nvidia(_request: httpx.Request) -> httpx.Response:
+        calls.append("nvidia_nemotron")
+        await asyncio.sleep(5.0)
+        return httpx.Response(200, json={})
+
+    tool = TrackingEvidenceTool(
+        "http://evidence.local",
+        transport=_make_mock_evidence_transport(200, _evidence_payload("CC-BOTH-TO")),
+    )
+    primary = ChatCompletionsClient(
+        provider="gemini",
+        base_url="http://gemini.local/v1",
+        model="gemini-fixture",
+        timeout_seconds=60.0,
+        transport=httpx.MockTransport(hang_gemini),
+    )
+    fallback = ChatCompletionsClient(
+        provider="nvidia_nemotron",
+        base_url="http://nvidia.local/v1",
+        model="nemotron-fixture",
+        timeout_seconds=60.0,
+        transport=httpx.MockTransport(hang_nvidia),
+    )
+    app = create_app(
+        settings=Settings(
+            total_timeout_seconds=0.35,
+            primary_timeout_seconds=0.12,
+            evidence_timeout_seconds=0.1,
+        ),
+        evidence_tool=tool,
+        llm_clients=[primary, fallback],
+    )
+    started = time.monotonic()
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test", timeout=2.0
+    ) as client:
+        resp = await client.post(
+            "/api/v1/investigations",
+            json=_request("CC-BOTH-TO").model_dump(mode="json"),
         )
     elapsed = time.monotonic() - started
     assert resp.status_code == 504
     assert resp.json()["error_code"] == "INVESTIGATION_TIMEOUT"
-    assert fallback_called is False
+    assert calls == ["gemini", "nvidia_nemotron"]
     assert elapsed < 1.0
 
 

@@ -57,6 +57,9 @@ class Settings(BaseSettings):
     llm_api_key: SecretStr = SecretStr("")
     llm_model: str = ""
     llm_timeout_seconds: float = Field(default=60.0, gt=0.0, le=65.0)
+    # Bounds the primary attempt when a fallback provider is configured so fallback
+    # keeps budget for its tool call and report turn inside total_timeout_seconds.
+    primary_timeout_seconds: float = Field(default=20.0, gt=0.0, le=60.0)
 
     # Optional fallback provider (planned default: NVIDIA Nemotron OpenAI-compatible endpoint).
     fallback_llm_provider: str = "nvidia_nemotron"

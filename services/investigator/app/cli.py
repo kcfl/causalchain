@@ -54,6 +54,7 @@ async def _run(args: argparse.Namespace) -> int:
         llm_clients=_build_llm_clients(cfg),
         max_tool_rounds=cfg.max_tool_rounds,
         total_timeout_seconds=cfg.total_timeout_seconds,
+        primary_timeout_seconds=cfg.primary_timeout_seconds,
     )
     try:
         report = await investigator.investigate(req)

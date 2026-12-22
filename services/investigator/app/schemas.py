@@ -323,28 +323,75 @@ def has_unsupported_stopped_worker_claim(statement: str) -> bool:
     return False
 
 
+def _resolve_field_citation(
+    raw_citation: str,
+    *,
+    cited_refs: set[str],
+    records_by_ref: dict[str, EvidenceRecord],
+    context: str,
+) -> None:
+    if (
+        not raw_citation
+        or raw_citation != raw_citation.strip()
+        or any(ch.isspace() for ch in raw_citation)
+    ):
+        raise ValueError(f"invalid_field_citation:{context}")
+    if ":" not in raw_citation:
+        raise ValueError(f"invalid_field_citation:{context}")
+    ref_id, path = raw_citation.split(":", 1)
+    if not ref_id or not path or ":" in path:
+        raise ValueError(f"invalid_field_citation:{context}")
+    if ref_id not in records_by_ref:
+        raise ValueError(f"unknown_field_record:{context}")
+    if ref_id not in cited_refs:
+        raise ValueError(f"uncited_field_record:{context}")
+
+    segments = path.split(".")
+    if any(not seg for seg in segments):
+        raise ValueError(f"invalid_field_citation:{context}")
+
+    node: Any = records_by_ref[ref_id].model_dump(mode="json")
+    for seg in segments:
+        if not isinstance(node, dict) or seg not in node:
+            raise ValueError(f"nonexistent_field_path:{context}")
+        # Key presence allows recorded null values (e.g. data.projection == null).
+        node = node[seg]
+
+
 def validate_report_draft(
     draft: ModelReportDraft,
     evidence_records: list[EvidenceRecord],
 ) -> tuple[InvestigationOutcome, LastObservedStage, list[str]]:
-    """Enforce citation integrity, evidence alignment, and worker-cause discipline."""
-    valid_refs = {rec.ref_id for rec in evidence_records}
+    """Enforce record + field citation integrity, evidence alignment, and worker discipline."""
+    records_by_ref = {rec.ref_id: rec for rec in evidence_records}
+    valid_refs = set(records_by_ref.keys())
     if not valid_refs:
         raise ValueError("no_evidence_collected")
 
-    def _check_refs(refs: list[str], context: str) -> None:
+    def _check_refs(refs: list[str], context: str) -> set[str]:
         if not refs:
             raise ValueError(f"missing_citations:{context}")
         unknown = [ref for ref in refs if ref not in valid_refs]
         if unknown:
             raise ValueError(f"unknown_citations:{context}")
+        return set(refs)
 
     for idx, finding in enumerate(draft.findings, start=1):
-        _check_refs(finding.evidence_refs, f"findings[{idx}]")
+        context = f"findings[{idx}]"
+        cited_refs = _check_refs(finding.evidence_refs, context)
+        if finding.certainty == "observed" and not finding.field_paths:
+            raise ValueError(f"empty_field_paths:{context}")
+        for path_entry in finding.field_paths:
+            _resolve_field_citation(
+                path_entry,
+                cited_refs=cited_refs,
+                records_by_ref=records_by_ref,
+                context=context,
+            )
         if finding.certainty == "observed" and has_unsupported_stopped_worker_claim(
             finding.statement
         ):
-            raise ValueError(f"unsupported_worker_claim:findings[{idx}]")
+            raise ValueError(f"unsupported_worker_claim:{context}")
 
     for idx, alt in enumerate(draft.alternative_explanations, start=1):
         _check_refs(alt.evidence_refs, f"alternative_explanations[{idx}]")

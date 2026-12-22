@@ -50,7 +50,7 @@ Rules:
                             | "outbox_published" | "projected" | "unknown",
      "findings": [
        {"id": "f-1", "statement": "...", "certainty": "observed" | "uncertain",
-        "evidence_refs": ["ev-1"], "field_paths": ["accepted.outbox.status"]}
+        "evidence_refs": ["ev-1"], "field_paths": ["ev-1:data.accepted.outbox.status"]}
      ],
      "alternative_explanations": [
        {"id": "alt-1", "explanation": "...", "why_not_proven": "...",
@@ -76,6 +76,11 @@ Rules:
    - `insufficient_evidence`: tool returned `not_found` or `unavailable`, `accepted` is null, or
      `accepted.outbox` is null while not caught up.
 5. Every `evidence_refs` list must cite only `ref_id` values returned by the tool in this run.
+   Every `observed` finding MUST include at least one qualified `field_paths` entry in the exact
+   form `<ref_id>:<dotted.path>` that resolves in a record listed in that finding's `evidence_refs`
+   (e.g. `ev-1:status`, `ev-1:error_code`, `ev-1:data.accepted.outbox.status`,
+   `ev-1:data.projection`, `ev-1:data.comparison.projection_caught_up`,
+   `ev-1:data.redis_consumer_group.lag`). Recorded `null` values are valid targets.
 6. If `redis_consumer_group.status` is `"unavailable"`, explicitly preserve that uncertainty and
    never treat null counts as zero.
 7. `next_check` must be one concrete read-only check for a human operator.
@@ -118,6 +123,7 @@ class TrackingInvestigator:
         llm_clients: list[LLMClient] | None = None,
         max_tool_rounds: int = 3,
         total_timeout_seconds: float = 60.0,
+        primary_timeout_seconds: float = 20.0,
     ) -> None:
         self._evidence_tool = evidence_tool
         if llm_clients is not None:
@@ -128,6 +134,7 @@ class TrackingInvestigator:
             self._llm_clients = []
         self._max_tool_rounds = max_tool_rounds
         self._total_timeout_seconds = total_timeout_seconds
+        self._primary_timeout_seconds = primary_timeout_seconds
 
     @property
     def total_timeout_seconds(self) -> float:
@@ -279,6 +286,13 @@ class TrackingInvestigator:
                 )
                 raise
 
+            has_next = idx + 1 < len(configured)
+            attempt_budget = (
+                min(remaining, self._primary_timeout_seconds, remaining / 2.0)
+                if has_next
+                else remaining
+            )
+            attempt_deadline = min(deadline, time.monotonic() + attempt_budget)
             attempt_started = time.monotonic()
             try:
                 (
@@ -289,20 +303,35 @@ class TrackingInvestigator:
                     stage,
                     uncertainty_notes,
                 ) = await asyncio.wait_for(
-                    self._run_provider(client, request, deadline=deadline),
-                    timeout=remaining,
+                    self._run_provider(client, request, deadline=attempt_deadline),
+                    timeout=attempt_budget,
                 )
             except (TimeoutError, InvestigationTimeoutError):
                 duration_ms = round((time.monotonic() - attempt_started) * 1000, 2)
+                can_failover = has_next and (deadline - time.monotonic() > 0.0)
                 attempts.append(
                     ModelAttemptRecord(
                         provider=client.provider_name,
                         model=client.model_name,
                         status="timed_out",
-                        error_code="deadline_exceeded",
+                        error_code="timeout" if can_failover else "deadline_exceeded",
                         duration_ms=duration_ms,
                     )
                 )
+                if can_failover:
+                    last_unavailable = ModelUnavailableError("timeout")
+                    logger.warning(
+                        "investigator_provider_timed_out",
+                        extra={
+                            "tracking_id": request.tracking_id,
+                            "provider": client.provider_name,
+                            "model": client.model_name,
+                            "attempt_budget_seconds": round(attempt_budget, 3),
+                            "duration_ms": duration_ms,
+                            "will_failover": True,
+                        },
+                    )
+                    continue
                 logger.warning(
                     "investigation_deadline_exceeded",
                     extra={
