@@ -4,7 +4,7 @@ import {
   formatCitationValue,
   formatOutcomeLabel,
   parseInvestigationReport,
-  resolveEvidenceFieldValue,
+  resolveFieldCitation,
   runInvestigation,
   type InvestigationReport,
 } from './investigationReport';
@@ -113,7 +113,10 @@ function makeReportFixture(overrides?: Partial<InvestigationReport>): Investigat
         statement: 'Scan 3 was accepted and published; tracking projection remains at scan 2.',
         certainty: 'observed',
         evidence_refs: ['ev-1'],
-        field_paths: ['comparison.accepted_sequence', 'comparison.projected_sequence'],
+        field_paths: [
+          'ev-1:data.comparison.accepted_sequence',
+          'ev-1:data.comparison.projected_sequence',
+        ],
       },
     ],
     alternative_explanations: [
@@ -337,7 +340,7 @@ describe('runInvestigation', () => {
     }
   });
 
-  it('parses optional model attempt failover metadata and resolves citation values including false, 0, and null', () => {
+  it('parses optional model attempt failover metadata and resolves qualified citations across two distinct records including false, 0, and null', () => {
     const reportWithAttempts = makeReportFixture({
       model: {
         provider: 'nvidia_nemotron',
@@ -347,6 +350,13 @@ describe('runInvestigation', () => {
             tool_name: 'get_tracking_evidence',
             arguments: { tracking_id: 'CC-EVID-001' },
             evidence_ref: 'ev-1',
+            status: 'unavailable',
+            duration_ms: 12.1,
+          },
+          {
+            tool_name: 'get_tracking_evidence',
+            arguments: { tracking_id: 'CC-EVID-001' },
+            evidence_ref: 'ev-2',
             status: 'available',
             duration_ms: 14.2,
           },
@@ -371,37 +381,116 @@ describe('runInvestigation', () => {
         elapsed_ms: 14312.5,
       },
     });
+    const ev2Data = structuredClone(reportWithAttempts.evidence[0]!.data!);
+    ev2Data.redis_consumer_group.pending_entries = null;
+    ev2Data.accepted!.outbox!.attempt_count = 0;
+
+    reportWithAttempts.evidence = [
+      {
+        ref_id: 'ev-1',
+        source: 'tracking_evidence_api',
+        tool_name: 'get_tracking_evidence',
+        target: '/api/v1/tracking/CC-EVID-001/evidence',
+        status: 'unavailable',
+        http_status: 503,
+        observed_at: '2026-12-21T06:00:01Z',
+        collected_at: '2026-12-21T06:00:01.050Z',
+        error_code: 'DATABASE_UNAVAILABLE',
+        error_detail: 'Temporary outage.',
+        data: null,
+      },
+      {
+        ...reportWithAttempts.evidence[0]!,
+        ref_id: 'ev-2',
+        status: 'available',
+        data: ev2Data,
+      },
+    ];
+    reportWithAttempts.findings = [
+      {
+        id: 'f-1',
+        statement: 'Initial read was unavailable; second read observed lag with null Redis counts.',
+        certainty: 'observed',
+        evidence_refs: ['ev-1', 'ev-2'],
+        field_paths: [
+          'ev-1:status',
+          'ev-2:status',
+          'ev-2:data.accepted.outbox.status',
+          'ev-2:data.comparison.projection_caught_up',
+          'ev-2:data.accepted.outbox.attempt_count',
+          'ev-2:data.redis_consumer_group.pending_entries',
+        ],
+      },
+    ];
+    reportWithAttempts.alternative_explanations[0]!.evidence_refs = ['ev-2'];
+    reportWithAttempts.next_check.evidence_refs = ['ev-2'];
+
     const parsed = parseInvestigationReport(reportWithAttempts);
+    expect(parsed).not.toBeNull();
     expect(parsed?.model.attempts).toHaveLength(2);
     expect(parsed?.model.attempts?.[0]?.error_code).toBe('http_429');
     expect(parsed?.model.total_deadline_seconds).toBe(60);
 
-    const data = reportWithAttempts.evidence[0]!.data!;
-    data.redis_consumer_group.pending_entries = null;
-    data.accepted!.outbox!.attempt_count = 0;
-
-    expect(resolveEvidenceFieldValue(data, 'comparison.projection_caught_up')).toEqual({
+    const recs = parsed!.evidence;
+    expect(resolveFieldCitation('ev-1:status', ['ev-1', 'ev-2'], recs)).toMatchObject({
       found: true,
-      value: false,
+      refId: 'ev-1',
+      path: 'status',
+      value: 'unavailable',
     });
+    expect(resolveFieldCitation('ev-2:status', ['ev-1', 'ev-2'], recs)).toMatchObject({
+      found: true,
+      refId: 'ev-2',
+      path: 'status',
+      value: 'available',
+    });
+    expect(
+      resolveFieldCitation('ev-2:data.comparison.projection_caught_up', ['ev-1', 'ev-2'], recs),
+    ).toMatchObject({ found: true, value: false });
     expect(formatCitationValue(false)).toBe('false');
-    expect(resolveEvidenceFieldValue(data, 'accepted.outbox.attempt_count')).toEqual({
-      found: true,
-      value: 0,
-    });
+    expect(
+      resolveFieldCitation('ev-2:data.accepted.outbox.attempt_count', ['ev-1', 'ev-2'], recs),
+    ).toMatchObject({ found: true, value: 0 });
     expect(formatCitationValue(0)).toBe('0');
-    expect(resolveEvidenceFieldValue(data, 'redis_consumer_group.pending_entries')).toEqual({
-      found: true,
-      value: null,
-    });
+    expect(
+      resolveFieldCitation(
+        'ev-2:data.redis_consumer_group.pending_entries',
+        ['ev-1', 'ev-2'],
+        recs,
+      ),
+    ).toMatchObject({ found: true, value: null });
     expect(formatCitationValue(null)).toBe('null');
-    expect(resolveEvidenceFieldValue(data, 'accepted.outbox.status')).toEqual({
-      found: true,
-      value: 'PUBLISHED',
-    });
+    expect(
+      resolveFieldCitation('ev-2:data.accepted.outbox.status', ['ev-1', 'ev-2'], recs),
+    ).toMatchObject({ found: true, value: 'PUBLISHED' });
     expect(formatCitationValue('PUBLISHED')).toBe('"PUBLISHED"');
-    expect(resolveEvidenceFieldValue(data, 'missing.field').found).toBe(false);
-    expect(resolveEvidenceFieldValue(data, '__proto__.polluted').found).toBe(false);
-    expect(resolveEvidenceFieldValue(data, 'constructor.name').found).toBe(false);
+
+    // Validation failure paths
+    expect(resolveFieldCitation('status', ['ev-1'], recs).error).toBe('invalid_citation');
+    expect(resolveFieldCitation('ev-1:data:status', ['ev-1'], recs).error).toBe(
+      'invalid_citation',
+    );
+    expect(resolveFieldCitation('ev-9:status', ['ev-1', 'ev-9'], recs).error).toBe(
+      'unknown_record',
+    );
+    expect(resolveFieldCitation('ev-2:status', ['ev-1'], recs).error).toBe('uncited_record');
+    expect(resolveFieldCitation('ev-2:data.missing.field', ['ev-2'], recs).error).toBe(
+      'not_found',
+    );
+    expect(resolveFieldCitation('ev-2:__proto__.polluted', ['ev-2'], recs).error).toBe(
+      'invalid_citation',
+    );
+    expect(resolveFieldCitation('ev-2:constructor.name', ['ev-2'], recs).error).toBe(
+      'invalid_citation',
+    );
+
+    const unqualified = structuredClone(reportWithAttempts);
+    unqualified.findings[0]!.field_paths = ['data.accepted.outbox.status'];
+    expect(parseInvestigationReport(unqualified)).toBeNull();
+
+    const uncited = structuredClone(reportWithAttempts);
+    uncited.findings[0]!.evidence_refs = ['ev-1'];
+    uncited.findings[0]!.field_paths = ['ev-2:status'];
+    expect(parseInvestigationReport(uncited)).toBeNull();
   });
 });

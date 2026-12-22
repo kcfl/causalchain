@@ -448,7 +448,10 @@ describe('ConsolePage', () => {
           statement: 'Scan 3 was accepted and published; tracking remains at scan 2.',
           certainty: 'observed',
           evidence_refs: ['ev-1'],
-          field_paths: ['comparison.accepted_sequence', 'comparison.projected_sequence'],
+          field_paths: [
+            'ev-1:data.comparison.accepted_sequence',
+            'ev-1:data.comparison.projected_sequence',
+          ],
         },
       ],
       alternative_explanations: [
@@ -590,7 +593,7 @@ describe('ConsolePage', () => {
     expect(screen.getByText('MODEL_UNAVAILABLE')).toBeInTheDocument();
   });
 
-  it('displays resolved citation values (false, 0, null) and provider failover attempts', async () => {
+  it('renders one row per qualified citation across two distinct records including false, 0, and null', async () => {
     const evidenceData = makeEvidenceFixture({
       accepted: {
         ...makeEvidenceFixture().accepted!,
@@ -623,6 +626,13 @@ describe('ConsolePage', () => {
             tool_name: 'get_tracking_evidence',
             arguments: { tracking_id: 'CC-CITE-001' },
             evidence_ref: 'ev-1',
+            status: 'unavailable',
+            duration_ms: 11,
+          },
+          {
+            tool_name: 'get_tracking_evidence',
+            arguments: { tracking_id: 'CC-CITE-001' },
+            evidence_ref: 'ev-2',
             status: 'available',
             duration_ms: 15,
           },
@@ -664,6 +674,19 @@ describe('ConsolePage', () => {
           source: 'tracking_evidence_api',
           tool_name: 'get_tracking_evidence',
           target: '/api/v1/tracking/CC-CITE-001/evidence',
+          status: 'unavailable',
+          http_status: 503,
+          observed_at: '2026-12-22T18:00:01Z',
+          collected_at: '2026-12-22T18:00:01.050Z',
+          error_code: 'DATABASE_UNAVAILABLE',
+          error_detail: 'Temporary read failure.',
+          data: null,
+        },
+        {
+          ref_id: 'ev-2',
+          source: 'tracking_evidence_api',
+          tool_name: 'get_tracking_evidence',
+          target: '/api/v1/tracking/CC-CITE-001/evidence',
           status: 'available',
           http_status: 200,
           observed_at: '2026-12-22T18:00:02Z',
@@ -676,13 +699,16 @@ describe('ConsolePage', () => {
       findings: [
         {
           id: 'f-1',
-          statement: 'Projection has not caught up and Redis counts are missing.',
+          statement: 'First read failed; second read showed published scan lagging with null Redis counts.',
           certainty: 'observed',
-          evidence_refs: ['ev-1'],
+          evidence_refs: ['ev-1', 'ev-2'],
           field_paths: [
-            'comparison.projection_caught_up',
-            'accepted.outbox.attempt_count',
-            'redis_consumer_group.pending_entries',
+            'ev-1:status',
+            'ev-2:status',
+            'ev-2:data.accepted.outbox.status',
+            'ev-2:data.comparison.projection_caught_up',
+            'ev-2:data.accepted.outbox.attempt_count',
+            'ev-2:data.redis_consumer_group.pending_entries',
           ],
         },
       ],
@@ -691,7 +717,7 @@ describe('ConsolePage', () => {
           id: 'alt-1',
           explanation: 'Consumer processing may be delayed.',
           why_not_proven: 'Redis metrics are unavailable.',
-          evidence_refs: ['ev-1'],
+          evidence_refs: ['ev-2'],
           required_evidence: 'Direct worker health check.',
         },
       ],
@@ -699,7 +725,7 @@ describe('ConsolePage', () => {
       next_check: {
         action: 'Check worker health.',
         rationale: 'Verify worker liveness.',
-        evidence_refs: ['ev-1'],
+        evidence_refs: ['ev-2'],
         read_only: true,
       },
       safety: {
@@ -741,13 +767,19 @@ describe('ConsolePage', () => {
       expect(screen.getByText('Published — projection trailing')).toBeInTheDocument();
     });
     expect(screen.getByText(/gemini\/gemini-3\.8-flash: failed \(http_429\)/i)).toBeInTheDocument();
-    expect(screen.getByText(/nvidia_nemotron\/nvidia\/nemotron-3\.5-lightning-30b-a3b: accepted/i)).toBeInTheDocument();
-    expect(screen.getByText('ev-1 · comparison.projection_caught_up')).toBeInTheDocument();
-    expect(screen.getByText('false')).toBeInTheDocument();
-    expect(screen.getByText('ev-1 · accepted.outbox.attempt_count')).toBeInTheDocument();
-    expect(screen.getByText('0')).toBeInTheDocument();
-    expect(screen.getByText('ev-1 · redis_consumer_group.pending_entries')).toBeInTheDocument();
-    expect(screen.getByText('null')).toBeInTheDocument();
+    expect(
+      screen.getByText(/nvidia_nemotron\/nvidia\/nemotron-3\.5-lightning-30b-a3b: accepted/i),
+    ).toBeInTheDocument();
+
+    const citationList = screen.getByRole('list', { name: 'Cited field values' });
+    const rows = citationList.querySelectorAll('[data-citation-item="true"]');
+    expect(rows).toHaveLength(6);
+    expect(rows[0]).toHaveTextContent('ev-1:status = "unavailable"');
+    expect(rows[1]).toHaveTextContent('ev-2:status = "available"');
+    expect(rows[2]).toHaveTextContent('ev-2:data.accepted.outbox.status = "PUBLISHED"');
+    expect(rows[3]).toHaveTextContent('ev-2:data.comparison.projection_caught_up = false');
+    expect(rows[4]).toHaveTextContent('ev-2:data.accepted.outbox.attempt_count = 0');
+    expect(rows[5]).toHaveTextContent('ev-2:data.redis_consumer_group.pending_entries = null');
   });
 
   it('shows deadline message for 504 INVESTIGATION_TIMEOUT and proxy message for gateway 504', async () => {

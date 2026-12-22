@@ -114,8 +114,9 @@ function makeReport(trackingId: string) {
         certainty: 'observed',
         evidence_refs: ['ev-1'],
         field_paths: [
-          'comparison.projection_caught_up',
-          'redis_consumer_group.pending_entries',
+          'ev-1:status',
+          'ev-1:data.comparison.projection_caught_up',
+          'ev-1:data.redis_consumer_group.pending_entries',
         ],
       },
     ],
@@ -194,11 +195,14 @@ test('console investigation renders cited report, jumps to evidence record, and 
   ).toBeVisible();
   await expect(page.getByText(/pending=null · lag=null · consumers=null/i)).toBeVisible();
   await expect(
-    page.locator('[data-citation-path="comparison.projection_caught_up"]'),
-  ).toContainText('ev-1 · comparison.projection_caught_up = false');
+    page.locator('[data-citation-raw="ev-1:status"]'),
+  ).toContainText('ev-1:status = "available"');
   await expect(
-    page.locator('[data-citation-path="redis_consumer_group.pending_entries"]'),
-  ).toContainText('ev-1 · redis_consumer_group.pending_entries = null');
+    page.locator('[data-citation-raw="ev-1:data.comparison.projection_caught_up"]'),
+  ).toContainText('ev-1:data.comparison.projection_caught_up = false');
+  await expect(
+    page.locator('[data-citation-raw="ev-1:data.redis_consumer_group.pending_entries"]'),
+  ).toContainText('ev-1:data.redis_consumer_group.pending_entries = null');
 
   // Follow citation chip to evidence record
   await page.getByRole('button', { name: 'Jump to evidence ev-1' }).first().click();

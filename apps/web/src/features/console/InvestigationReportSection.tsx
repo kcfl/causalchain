@@ -6,7 +6,7 @@ import {
   DEFAULT_STALE_ALERT_SUMMARY,
   formatCitationValue,
   formatOutcomeLabel,
-  resolveEvidenceFieldValue,
+  resolveFieldCitation,
   runInvestigation,
   type InvestigationFetchResult,
   type InvestigationOutcome,
@@ -369,37 +369,41 @@ export function InvestigationReportSection() {
                   <p className={styles.reportStatement}>{finding.statement}</p>
                   {finding.field_paths.length > 0 && (
                     <ul className={styles.citationList} aria-label="Cited field values">
-                      {finding.evidence_refs.flatMap((refId) => {
-                        const rec = report.evidence.find((item) => item.ref_id === refId);
-                        return finding.field_paths.map((fieldPath) => {
-                          const resolved = resolveEvidenceFieldValue(rec?.data ?? null, fieldPath);
-                          const displayValue = resolved.found
-                            ? formatCitationValue(resolved.value)
-                            : 'not found';
-                          return (
-                            <li
-                              key={`${refId}-${fieldPath}`}
-                              className={styles.citationItem}
-                              data-citation-item="true"
-                              data-citation-ref={refId}
-                              data-citation-path={fieldPath}
-                              data-citation-found={resolved.found ? 'true' : 'false'}
+                      {finding.field_paths.map((rawCitation, idx) => {
+                        const resolved = resolveFieldCitation(
+                          rawCitation,
+                          finding.evidence_refs,
+                          report.evidence,
+                        );
+                        const displayValue = resolved.found
+                          ? formatCitationValue(resolved.value)
+                          : resolved.error ?? 'not found';
+                        return (
+                          <li
+                            key={`${rawCitation}-${idx}`}
+                            className={styles.citationItem}
+                            data-citation-item="true"
+                            data-citation-raw={rawCitation}
+                            data-citation-ref={resolved.refId ?? undefined}
+                            data-citation-path={resolved.path ?? undefined}
+                            data-citation-found={resolved.found ? 'true' : 'false'}
+                          >
+                            <code className={styles.mono} translate="no">
+                              {resolved.refId && resolved.path
+                                ? `${resolved.refId}:${resolved.path}`
+                                : rawCitation}
+                            </code>{' '}
+                            <span className={styles.citationEq}>=</span>{' '}
+                            <code
+                              className={`${styles.mono} ${
+                                resolved.found ? styles.citationValue : styles.citationMissing
+                              }`}
+                              translate="no"
                             >
-                              <code className={styles.mono} translate="no">
-                                {refId} · {fieldPath}
-                              </code>{' '}
-                              <span className={styles.citationEq}>=</span>{' '}
-                              <code
-                                className={`${styles.mono} ${
-                                  resolved.found ? styles.citationValue : styles.citationMissing
-                                }`}
-                                translate="no"
-                              >
-                                {displayValue}
-                              </code>
-                            </li>
-                          );
-                        });
+                              {displayValue}
+                            </code>
+                          </li>
+                        );
                       })}
                     </ul>
                   )}

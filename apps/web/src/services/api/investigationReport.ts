@@ -329,35 +329,105 @@ function parseModelAttempt(value: unknown): ModelAttemptRecord | null {
   };
 }
 
-export function resolveEvidenceFieldValue(
-  data: TrackingEvidenceResponse | null,
-  fieldPath: string,
-): { found: boolean; value: unknown } {
-  if (data === null) return { found: false, value: undefined };
-  const cleaned = fieldPath.trim();
-  if (!cleaned) return { found: false, value: undefined };
-  const segments = cleaned.split('.');
-  let current: unknown = data;
-  for (const segment of segments) {
-    if (!segment || UNSAFE_PATH_SEGMENTS.has(segment)) {
-      return { found: false, value: undefined };
-    }
-    if (Array.isArray(current)) {
-      if (!/^\d+$/.test(segment)) return { found: false, value: undefined };
-      const idx = Number(segment);
-      if (idx < 0 || idx >= current.length) return { found: false, value: undefined };
-      current = current[idx];
-      continue;
-    }
-    if (typeof current !== 'object' || current === null) {
-      return { found: false, value: undefined };
+export interface ParsedFieldCitation {
+  raw: string;
+  refId: string;
+  path: string;
+  segments: string[];
+}
+
+export interface ResolvedFieldCitation {
+  raw: string;
+  refId: string | null;
+  path: string | null;
+  found: boolean;
+  value: unknown;
+  error?: 'invalid_citation' | 'unknown_record' | 'uncited_record' | 'not_found';
+}
+
+export function parseQualifiedFieldCitation(rawCitation: string): ParsedFieldCitation | null {
+  if (!rawCitation || rawCitation !== rawCitation.trim() || /\s/.test(rawCitation)) {
+    return null;
+  }
+  const colonIdx = rawCitation.indexOf(':');
+  if (colonIdx <= 0 || colonIdx === rawCitation.length - 1) return null;
+  const refId = rawCitation.slice(0, colonIdx);
+  const path = rawCitation.slice(colonIdx + 1);
+  if (!REF_ID_RE.test(refId) || path.includes(':')) return null;
+  const segments = path.split('.');
+  if (segments.some((seg) => !seg || UNSAFE_PATH_SEGMENTS.has(seg))) return null;
+  return { raw: rawCitation, refId, path, segments };
+}
+
+export function resolveFieldCitation(
+  rawCitation: string,
+  citedRefs: string[],
+  evidence: EvidenceRecord[],
+): ResolvedFieldCitation {
+  const parsed = parseQualifiedFieldCitation(rawCitation);
+  if (!parsed) {
+    return {
+      raw: rawCitation,
+      refId: null,
+      path: null,
+      found: false,
+      value: undefined,
+      error: 'invalid_citation',
+    };
+  }
+  const record = evidence.find((item) => item.ref_id === parsed.refId);
+  if (!record) {
+    return {
+      raw: parsed.raw,
+      refId: parsed.refId,
+      path: parsed.path,
+      found: false,
+      value: undefined,
+      error: 'unknown_record',
+    };
+  }
+  if (!citedRefs.includes(parsed.refId)) {
+    return {
+      raw: parsed.raw,
+      refId: parsed.refId,
+      path: parsed.path,
+      found: false,
+      value: undefined,
+      error: 'uncited_record',
+    };
+  }
+
+  let current: unknown = record;
+  for (const segment of parsed.segments) {
+    if (typeof current !== 'object' || current === null || Array.isArray(current)) {
+      return {
+        raw: parsed.raw,
+        refId: parsed.refId,
+        path: parsed.path,
+        found: false,
+        value: undefined,
+        error: 'not_found',
+      };
     }
     if (!Object.prototype.hasOwnProperty.call(current, segment)) {
-      return { found: false, value: undefined };
+      return {
+        raw: parsed.raw,
+        refId: parsed.refId,
+        path: parsed.path,
+        found: false,
+        value: undefined,
+        error: 'not_found',
+      };
     }
     current = (current as Record<string, unknown>)[segment];
   }
-  return { found: true, value: current };
+  return {
+    raw: parsed.raw,
+    refId: parsed.refId,
+    path: parsed.path,
+    found: true,
+    value: current,
+  };
 }
 
 export function formatCitationValue(value: unknown): string {
@@ -465,12 +535,22 @@ export function parseInvestigationReport(value: unknown): InvestigationReport | 
     ) {
       return null;
     }
+    const evidenceRefs = f.evidence_refs;
+    const fieldPaths = (f.field_paths ?? []) as string[];
+    if (f.certainty === 'observed' && fieldPaths.length === 0) return null;
+    if (
+      fieldPaths.some(
+        (entry) => !resolveFieldCitation(entry, evidenceRefs as string[], evidence).found,
+      )
+    ) {
+      return null;
+    }
     findings.push({
       id: f.id,
       statement: f.statement,
       certainty: f.certainty,
-      evidence_refs: f.evidence_refs,
-      field_paths: (f.field_paths ?? []) as string[],
+      evidence_refs: evidenceRefs as string[],
+      field_paths: fieldPaths,
     });
   }
 
