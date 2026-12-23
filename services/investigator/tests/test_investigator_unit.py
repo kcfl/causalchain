@@ -1457,3 +1457,186 @@ async def test_genuine_two_of_two_match_reports_matched_sequences() -> None:
     )
     assert "ahead" not in finding["statement"].lower()
     assert "behind" not in finding["statement"].lower()
+
+
+def _extract_prompt_example(header: str) -> dict[str, Any]:
+    section_start = SYSTEM_PROMPT.index(header)
+    marker = "```json\n"
+    start = SYSTEM_PROMPT.index(marker, section_start) + len(marker)
+    end = SYSTEM_PROMPT.index("\n```", start)
+    return json.loads(SYSTEM_PROMPT[start:end])
+
+
+def test_system_prompt_not_found_example_is_schema_and_citation_valid() -> None:
+    assert "single lookup is sufficient" in SYSTEM_PROMPT
+    assert "do NOT repeat the identical lookup" in SYSTEM_PROMPT
+    assert '`last_observed_stage: "unknown"`' in SYSTEM_PROMPT
+    assert '`last_observed_stage: "none"`' in SYSTEM_PROMPT
+    assert '`last_observed_stage: "accepted"`' in SYSTEM_PROMPT
+
+    example_dict = _extract_prompt_example("Example `not_found` (`insufficient_evidence`) report")
+    draft = ModelReportDraft.model_validate(example_dict)
+    now = datetime(2026, 12, 23, 17, 30, tzinfo=UTC)
+    ev = EvidenceRecord(
+        ref_id="ev-1",
+        target="/api/v1/tracking/CC-MISSING-404/evidence",
+        status="not_found",
+        http_status=404,
+        observed_at=now,
+        collected_at=now,
+        error_code="NOT_FOUND",
+        error_detail="Shipment not found.",
+        data=None,
+    )
+    outcome, stage, notes = validate_report_draft(draft, [ev])
+    assert outcome == "insufficient_evidence"
+    assert stage == "unknown"
+    assert any("not found" in note.lower() for note in notes)
+    assert draft.next_check.read_only is True
+    assert "read-only" in draft.next_check.action.lower()
+
+
+async def test_not_found_lookup_http_returns_unknown_stage_uncertainty_and_read_only_check() -> (
+    None
+):
+    captured_urls: list[str] = []
+    example_draft = _extract_prompt_example("Example `not_found` (`insufficient_evidence`) report")
+    tool = TrackingEvidenceTool(
+        "http://evidence.local",
+        transport=_make_mock_evidence_transport(
+            404,
+            {"detail": "Shipment not found.", "error_code": "NOT_FOUND"},
+            captured_urls=captured_urls,
+        ),
+    )
+    llm = ChatCompletionsClient(
+        provider="nvidia_nemotron",
+        base_url="http://nvidia.local/v1",
+        model="nemotron-fixture",
+        transport=_make_mock_llm_transport(example_draft, tracking_id="CC-MISSING-404"),
+    )
+    app = create_app(settings=Settings(), evidence_tool=tool, llm_client=llm)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        resp = await client.post(
+            "/api/v1/investigations",
+            json=_request("CC-MISSING-404").model_dump(mode="json"),
+        )
+
+    assert resp.status_code == 200
+    assert captured_urls == ["http://evidence.local/api/v1/tracking/CC-MISSING-404/evidence"]
+    body = resp.json()
+    assert body["outcome"] == "insufficient_evidence"
+    assert body["last_observed_stage"] == "unknown"
+    assert body["evidence"][0]["status"] == "not_found"
+    assert body["evidence"][0]["http_status"] == 404
+    assert body["evidence"][0]["error_code"] == "NOT_FOUND"
+    assert body["evidence"][0]["data"] is None
+    assert body["findings"][0]["certainty"] == "uncertain"
+    assert body["findings"][0]["field_paths"] == [
+        "ev-1:status",
+        "ev-1:error_code",
+        "ev-1:http_status",
+    ]
+    assert any("not found" in note.lower() for note in body["uncertainty_notes"])
+    assert body["next_check"]["read_only"] is True
+    assert body["next_check"]["evidence_refs"] == ["ev-1"]
+    assert "tracking id" in body["next_check"]["action"].lower()
+    assert len(body["model"]["tool_calls"]) == 1
+
+    # Strict validation still rejects a mismatched stage ("none" instead of "unknown") on 404.
+    bad_stage_draft = _draft_json(
+        outcome="insufficient_evidence",
+        stage="none",
+        statement="No record found.",
+        certainty="uncertain",
+        field_paths=["ev-1:status", "ev-1:http_status", "ev-1:error_code"],
+    )
+    llm_bad_stage = ChatCompletionsClient(
+        provider="nvidia_nemotron",
+        base_url="http://nvidia.local/v1",
+        model="nemotron-fixture",
+        transport=_make_mock_llm_transport(bad_stage_draft, tracking_id="CC-MISSING-404"),
+    )
+    app_bad = create_app(settings=Settings(), evidence_tool=tool, llm_client=llm_bad_stage)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app_bad), base_url="http://test"
+    ) as client:
+        r_bad = await client.post(
+            "/api/v1/investigations",
+            json=_request("CC-MISSING-404").model_dump(mode="json"),
+        )
+    assert r_bad.status_code == 502
+    assert r_bad.json()["error_code"] == "INVALID_MODEL_OUTPUT"
+    assert "last_observed_stage_mismatch" in r_bad.json()["detail"]
+
+
+async def test_repeated_identical_lookups_fail_with_max_tool_rounds_exceeded() -> None:
+    captured_urls: list[str] = []
+    llm_turns = 0
+
+    async def always_repeat_lookup(_request: httpx.Request) -> httpx.Response:
+        nonlocal llm_turns
+        llm_turns += 1
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "message": {
+                            "role": "assistant",
+                            "content": None,
+                            "tool_calls": [
+                                {
+                                    "id": f"call-{llm_turns}",
+                                    "type": "function",
+                                    "function": {
+                                        "name": "get_tracking_evidence",
+                                        "arguments": json.dumps({"tracking_id": "CC-LOOP-001"}),
+                                    },
+                                }
+                            ],
+                        }
+                    }
+                ]
+            },
+        )
+
+    tool = TrackingEvidenceTool(
+        "http://evidence.local",
+        transport=_make_mock_evidence_transport(
+            200,
+            _evidence_payload(
+                "CC-LOOP-001",
+                accepted_seq=2,
+                outbox_status="PUBLISHED",
+                projected_seq=2,
+                same_event=True,
+                lag=0,
+            ),
+            captured_urls=captured_urls,
+        ),
+    )
+    llm = ChatCompletionsClient(
+        provider="nvidia_nemotron",
+        base_url="http://nvidia.local/v1",
+        model="nemotron-fixture",
+        transport=httpx.MockTransport(always_repeat_lookup),
+    )
+    app = create_app(settings=Settings(), evidence_tool=tool, llm_client=llm)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        resp = await client.post(
+            "/api/v1/investigations",
+            json=_request("CC-LOOP-001").model_dump(mode="json"),
+        )
+
+    assert resp.status_code == 502
+    body = resp.json()
+    assert body["error_code"] == "INVALID_MODEL_OUTPUT"
+    assert "max_tool_rounds_exceeded" in body["detail"]
+    # Existing max_tool_rounds=3 budget stays unchanged.
+    assert llm_turns == 3
+    assert captured_urls == ["http://evidence.local/api/v1/tracking/CC-LOOP-001/evidence"] * 3

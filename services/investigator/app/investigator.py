@@ -95,7 +95,9 @@ SYSTEM_PROMPT = """You are CausalChain's read-only incident investigator.
 
 Rules:
 1. Call the read-only tool `get_tracking_evidence` with the alert's exact `tracking_id` first.
-   Do not invent telemetry or answer before collecting evidence.
+   Do not invent telemetry or answer before collecting evidence. Once the tool returns a result
+   (`available`, `not_found`, or `unavailable`), that single lookup is sufficient to finish the
+   report: do NOT repeat the identical lookup; immediately emit the final JSON object.
 2. You have NO database credentials and NO write or remediation tools. Never propose auto-fixes.
 3. Produce ONLY a single JSON object (no surrounding prose) matching:
    {
@@ -128,12 +130,17 @@ Rules:
      Do NOT claim a stopped worker is the confirmed cause; worker liveness is not directly observed
      by this endpoint (even Redis `consumers == 0` is group-wide). List it only as a plausible
      alternative explanation requiring direct worker evidence.
-   - `insufficient_evidence`: tool returned `not_found` or `unavailable`, `accepted` is null, or
-     `accepted.outbox` is null while not caught up.
+   - `insufficient_evidence`:
+     - `last_observed_stage: "unknown"`: tool returned `not_found` or `unavailable` (no available
+       snapshot), or the sequence comparison is incomplete.
+     - `last_observed_stage: "none"`: available snapshot has `accepted` as null while not
+       caught up.
+     - `last_observed_stage: "accepted"`: available snapshot has `accepted` non-null and
+       `accepted.outbox` as null while not caught up.
 5. Every `evidence_refs` list must cite only `ref_id` values returned by the tool in this run.
    Every `observed` finding MUST include at least one qualified `field_paths` entry in the exact
    form `<ref_id>:<dotted.path>` that resolves in a record listed in that finding's `evidence_refs`
-   (e.g. `ev-1:status`, `ev-1:error_code`, `ev-1:data.accepted.outbox.status`,
+   (e.g. `ev-1:status`, `ev-1:http_status`, `ev-1:error_code`, `ev-1:data.accepted.outbox.status`,
    `ev-1:data.projection`, `ev-1:data.comparison.projection_caught_up`,
    `ev-1:data.redis_consumer_group.lag`). Recorded `null` values are valid targets.
 6. If `redis_consumer_group.status` is `"unavailable"`, explicitly preserve that uncertainty and
@@ -173,6 +180,45 @@ Example `caught_up` report (copy structure, replace values from collected eviden
   "next_check": {
     "action": "Review the stale-alert threshold and scanner logs (read-only).",
     "rationale": "Accepted and projected sequences already match as of observed_at.",
+    "evidence_refs": ["ev-1"],
+    "read_only": true
+  }
+}
+```
+
+Example `not_found` (`insufficient_evidence`) report (do not retry the same lookup):
+```json
+{
+  "outcome": "insufficient_evidence",
+  "last_observed_stage": "unknown",
+  "findings": [
+    {
+      "id": "f-1",
+      "statement": "Evidence API returned not_found (HTTP 404, NOT_FOUND); no events verified.",
+      "certainty": "uncertain",
+      "evidence_refs": ["ev-1"],
+      "field_paths": [
+        "ev-1:status",
+        "ev-1:http_status",
+        "ev-1:error_code"
+      ]
+    }
+  ],
+  "alternative_explanations": [
+    {
+      "id": "alt-1",
+      "explanation": "Tracking ID may be mistyped, uningested, or from another environment.",
+      "why_not_proven": "The evidence API only confirms no matching shipment exists here.",
+      "evidence_refs": ["ev-1"],
+      "required_evidence": "Source order or scanner ingestion record confirming ID and environment."
+    }
+  ],
+  "uncertainty_notes": [
+    "The tracking evidence API reported the shipment was not found; no events could be verified."
+  ],
+  "next_check": {
+    "action": "Verify the tracking ID and inspect scanner ingestion logs (read-only).",
+    "rationale": "A 404 cannot distinguish an unknown tracking ID from an uningested shipment.",
     "evidence_refs": ["ev-1"],
     "read_only": true
   }
