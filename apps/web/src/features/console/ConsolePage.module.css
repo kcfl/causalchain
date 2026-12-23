@@ -929,3 +929,182 @@
 .citationMissing {
   color: var(--status-warning);
 }
+
+.packageActionBar {
+  margin-top: 6px;
+  padding-top: 10px;
+  border-top: 1px solid var(--console-border);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 10px;
+}
+
+.secondaryButton {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 8px 14px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--console-border-strong);
+  background: var(--console-elevated);
+  color: var(--console-ink);
+  font-size: 0.875rem;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color var(--duration-fast) var(--ease-snappy),
+    border-color var(--duration-fast) var(--ease-snappy);
+}
+
+.secondaryButton:hover:not(:disabled) {
+  border-color: var(--status-healthy);
+  background: rgba(92, 200, 255, 0.1);
+}
+
+.secondaryButton:focus-visible,
+.primaryButton:focus-visible {
+  outline: 2px solid var(--status-healthy);
+  outline-offset: 2px;
+}
+
+.secondaryButton:disabled,
+.primaryButton:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.exportConfirm {
+  font-size: 0.78125rem;
+  color: var(--status-healthy);
+  overflow-wrap: anywhere;
+}
+
+.reviewPackagePanel {
+  padding: 18px 20px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--status-healthy);
+  background: var(--console-surface);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+
+.reviewPackageTitle {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 700;
+  color: var(--console-ink);
+  text-wrap: balance;
+}
+
+.packageWarning {
+  margin: 0;
+  padding: 8px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid rgba(240, 180, 73, 0.45);
+  background: rgba(240, 180, 73, 0.08);
+  font-size: 0.8125rem;
+  line-height: 1.45;
+  color: var(--status-warning);
+}
+
+.packageBlock {
+  padding: 12px 14px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--console-border);
+  background: var(--console-bg);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.packageBlockTitle {
+  margin: 0;
+  font-size: 0.8125rem;
+  font-weight: 700;
+  color: var(--console-ink);
+}
+
+.packageTimeList,
+.packageCompactList {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 0.8125rem;
+  line-height: 1.45;
+  color: var(--console-ink-secondary);
+}
+
+.tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+.remediationNote {
+  margin-top: 4px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--console-border-strong);
+  background: var(--console-surface);
+  font-size: 0.78125rem;
+  line-height: 1.45;
+  color: var(--console-ink-secondary);
+}
+
+.packageDetails {
+  padding: 10px 14px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--console-border);
+  background: var(--console-bg);
+}
+
+.packageDetailsSummary {
+  cursor: pointer;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: var(--console-ink-secondary);
+}
+
+.packageDetailsSummary:hover {
+  color: var(--console-ink);
+}
+
+.packageDetailsSummary:focus-visible {
+  outline: 2px solid var(--status-healthy);
+  outline-offset: 2px;
+  border-radius: var(--radius-sm);
+}
+
+.packageDetailsBody {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--console-border);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.toolCallSection {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 0.75rem;
+}
+
+.toolCallList {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.toolCallItem {
+  display: flex;
+  min-width: 0;
+}

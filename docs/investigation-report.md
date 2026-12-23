@@ -181,3 +181,18 @@ Before returning HTTP `200`, the service programmatically enforces:
 | `504` | `INVESTIGATION_TIMEOUT` | Total investigation deadline (default `60s`, inside the coordinated `70s` browser timeout) expired before producing a validated report |
 
 *(Note: an upstream `404`, `503`, timeout, unreachable error, or malformed `200` from the evidence API itself is captured as an `EvidenceRecord` with `status: "not_found"` or `"unavailable"` — e.g. `INVALID_RESPONSE` — so the investigation returns HTTP `200` with `outcome: "insufficient_evidence"` and preserved uncertainty.)*
+
+## Review Package Handoff Contract
+
+The operator console's **Review package** panel and local **Markdown export** share one builder (`buildReviewPackage` in `apps/web/src/features/console/reviewPackage.ts`) sourced strictly from the validated `InvestigationReport` already on screen. Opening or exporting makes zero additional network or model calls.
+
+- **Prominent sections:** shipment identification (`tracking_id`, `shipment_id` UUID when available, `investigation_id`, `outcome`, `last_observed_stage`), UTC observation times (alert triggered, report generated, per-record `observed_at` and `collected_at`), **Findings** with resolved citations, **Cited Evidence** (preserving `null` counts), **Unresolved Explanations & Uncertainty**, and **Next Read-Only Check (Verification Step)** explicitly separated from **Remediation Proposal** (`None`).
+- **Compact details section & Markdown `## Alert & Model Provenance`:**
+  - Full validated `alert`: `alert_id`, `alert_type`, `source`, `summary`, `triggered_at`, `last_seen_sequence`, `expected_max_age_seconds` (explicit `null` preserved when unset; numeric `0` preserved when recorded).
+  - Accepted `model.provider` / `model.model`.
+  - Validated `model.tool_calls[]` (`tool_name`, `arguments`, `evidence_ref`, `status`, `duration_ms` with `0` rendered as `0 ms`).
+  - Optional provenance **only when present** in the displayed report (older reports omitting these fields still export cleanly without fabricated defaults):
+    - `model.total_deadline_seconds`
+    - `model.elapsed_ms` (recorded `0` renders as `0 ms`)
+    - `model.attempts[]` (`provider`, `model`, `status`, explicit `error_code` including `error_code=null`, and `duration_ms` with `0` preserved)
+- **Cross-shipment binding:** Rejects reports or exports whose evidence `data.tracking_id` disagrees with `report.tracking_id` or whose available records carry conflicting `shipment_id` UUIDs. After a failed investigation for shipment `B` while viewing shipment `A`, any retained report and export remain explicitly labeled and exported under shipment `A` only.

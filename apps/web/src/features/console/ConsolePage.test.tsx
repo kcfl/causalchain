@@ -595,6 +595,7 @@ describe('ConsolePage', () => {
 
   it('renders one row per qualified citation across two distinct records including false, 0, and null', async () => {
     const evidenceData = makeEvidenceFixture({
+      tracking_id: 'CC-CITE-001',
       accepted: {
         ...makeEvidenceFixture().accepted!,
         outbox: {
@@ -836,5 +837,400 @@ describe('ConsolePage', () => {
       ).toBeInTheDocument();
     });
     expect(screen.getByText('Investigation could not complete')).toBeInTheDocument();
+  });
+
+  it('opens Review package, exports Markdown with zero extra model calls, and never exports A under B after B fails', async () => {
+    const reportA = {
+      schema_version: '1',
+      investigation_id: 'inv-ship-a-0001',
+      generated_at: '2026-12-22T18:05:05Z',
+      mode: 'model_backed',
+      model: {
+        provider: 'nvidia_nemotron',
+        model: 'nvidia/nemotron-3.5-lightning-30b-a3b',
+        tool_calls: [
+          {
+            tool_name: 'get_tracking_evidence',
+            arguments: { tracking_id: 'CC-SHIP-A' },
+            evidence_ref: 'ev-1',
+            status: 'available',
+            duration_ms: 14,
+          },
+        ],
+      },
+      tracking_id: 'CC-SHIP-A',
+      alert: {
+        alert_id: 'alert-a-1',
+        alert_type: 'STALE_TRACKING',
+        summary: DEFAULT_STALE_ALERT_SUMMARY,
+        source: 'operator-console',
+        triggered_at: '2026-12-22T18:05:00Z',
+        last_seen_sequence: null,
+        expected_max_age_seconds: null,
+      },
+      outcome: 'published_projection_trailing',
+      last_observed_stage: 'outbox_published',
+      evidence: [
+        {
+          ref_id: 'ev-1',
+          source: 'tracking_evidence_api',
+          tool_name: 'get_tracking_evidence',
+          target: '/api/v1/tracking/CC-SHIP-A/evidence',
+          status: 'available',
+          http_status: 200,
+          observed_at: '2026-12-22T18:05:02Z',
+          collected_at: '2026-12-22T18:05:02.100Z',
+          error_code: null,
+          error_detail: null,
+          data: makeEvidenceFixture({
+            tracking_id: 'CC-SHIP-A',
+            shipment_id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+          }),
+        },
+      ],
+      findings: [
+        {
+          id: 'f-1',
+          statement: 'Shipment A accepted scan 3 ahead of projected scan 2.',
+          certainty: 'observed',
+          evidence_refs: ['ev-1'],
+          field_paths: ['ev-1:data.comparison.accepted_sequence'],
+        },
+      ],
+      alternative_explanations: [
+        {
+          id: 'alt-1',
+          explanation: 'Worker may be delayed.',
+          why_not_proven: 'No direct worker liveness record.',
+          evidence_refs: ['ev-1'],
+          required_evidence: 'Read-only worker logs.',
+        },
+      ],
+      uncertainty_notes: ['Direct worker liveness is absent.'],
+      next_check: {
+        action: 'Inspect tracking-worker status in read-only mode.',
+        rationale: 'Verify whether stream processing is advancing.',
+        evidence_refs: ['ev-1'],
+        read_only: true,
+      },
+      safety: {
+        read_only_tools_only: true,
+        database_credentials_exposed_to_model: false,
+        automatic_remediation_performed: false,
+        allowed_tools: ['get_tracking_evidence'],
+      },
+    };
+
+    const investigationCalls: string[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((input: string | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.includes('/api/v1/investigations')) {
+          const body = JSON.parse(String(init?.body)) as { tracking_id: string };
+          investigationCalls.push(body.tracking_id);
+          if (body.tracking_id === 'CC-SHIP-B') {
+            return Promise.resolve(
+              new Response(
+                JSON.stringify({
+                  detail: 'Investigation model temporarily unavailable.',
+                  error_code: 'MODEL_UNAVAILABLE',
+                }),
+                { status: 503, headers: { 'Content-Type': 'application/json' } },
+              ),
+            );
+          }
+          return Promise.resolve(
+            new Response(JSON.stringify(reportA), {
+              status: 200,
+              headers: { 'Content-Type': 'application/json' },
+            }),
+          );
+        }
+        return Promise.resolve(
+          new Response(JSON.stringify(makeSystemStatusBody()), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+        );
+      }),
+    );
+
+    const exportedParts: string[] = [];
+    const downloadedFiles: string[] = [];
+    const OriginalBlob = globalThis.Blob;
+    vi.stubGlobal(
+      'Blob',
+      class CapturingBlob extends OriginalBlob {
+        constructor(parts?: BlobPart[], options?: BlobPropertyBag) {
+          super(parts, options);
+          if (parts && options?.type?.includes('text/markdown')) {
+            exportedParts.push(parts.map(String).join(''));
+          }
+        }
+      },
+    );
+    const createObjectUrl = vi.fn().mockReturnValue('blob:mock-review-package');
+    const revokeObjectUrl = vi.fn();
+    Object.defineProperty(URL, 'createObjectURL', { configurable: true, value: createObjectUrl });
+    Object.defineProperty(URL, 'revokeObjectURL', { configurable: true, value: revokeObjectUrl });
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (
+      this: HTMLAnchorElement,
+    ) {
+      downloadedFiles.push(this.download);
+    });
+
+    renderConsole();
+    const idInput = screen.getByLabelText('Investigation Tracking ID');
+    fireEvent.change(idInput, { target: { value: 'CC-SHIP-A' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Investigate shipment' }));
+
+    await waitFor(() => {
+      expect(screen.getByText('Published — projection trailing')).toBeInTheDocument();
+    });
+
+    // Open review package and export Markdown for A -> zero extra model calls.
+    fireEvent.click(screen.getByRole('button', { name: 'Review package' }));
+    const pkgPanel = document.getElementById('review-package-panel');
+    expect(pkgPanel).toHaveAttribute('data-review-package', 'CC-SHIP-A');
+    expect(pkgPanel).toHaveTextContent('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa');
+    expect(pkgPanel).toHaveTextContent('Not a remediation proposal');
+    expect(pkgPanel).toHaveTextContent('Remediation proposal:');
+    const detailsEl = pkgPanel?.querySelector('details');
+    expect(detailsEl).not.toBeNull();
+    expect(detailsEl).not.toHaveAttribute('open');
+    expect(detailsEl).toHaveTextContent('alert-a-1');
+    expect(detailsEl).toHaveTextContent('operator-console');
+    expect(detailsEl).not.toHaveTextContent('Total deadline');
+    expect(detailsEl).not.toHaveTextContent('Provider attempts');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Export Markdown' }));
+    expect(investigationCalls).toEqual(['CC-SHIP-A']);
+    expect(downloadedFiles[0]).toBe('causalchain-review-CC-SHIP-A-inv-ship-a-0.md');
+    expect(exportedParts[0]).toContain('CC-SHIP-A');
+    expect(exportedParts[0]).toContain('not a remediation proposal');
+    expect(exportedParts[0]).toContain('## Alert & Model Provenance');
+    expect(exportedParts[0]).toContain('`alert-a-1`');
+    expect(exportedParts[0]).not.toContain('**Provider attempts:**');
+
+    // Now start an investigation for B and make B fail.
+    fireEvent.change(idInput, { target: { value: 'CC-SHIP-B' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Investigate shipment' }));
+
+    await waitFor(() => {
+      expect(
+        screen.getByText('Investigation for CC-SHIP-B failed — no report generated'),
+      ).toBeInTheDocument();
+    });
+    expect(investigationCalls).toEqual(['CC-SHIP-A', 'CC-SHIP-B']);
+    expect(document.getElementById('review-package-panel')).toBeNull();
+    expect(screen.getByText('Previous report (CC-SHIP-A)')).toBeInTheDocument();
+
+    // Reopening and exporting stays strictly bound to CC-SHIP-A, never CC-SHIP-B.
+    fireEvent.click(screen.getByRole('button', { name: 'Review package (CC-SHIP-A)' }));
+    const reboundPanel = document.getElementById('review-package-panel');
+    expect(reboundPanel).toHaveAttribute('data-review-package', 'CC-SHIP-A');
+    expect(reboundPanel).toHaveTextContent(
+      'Bound to CC-SHIP-A. The separate request for CC-SHIP-B failed and produced no report or review package.',
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Export Markdown (CC-SHIP-A)' }));
+    expect(investigationCalls).toEqual(['CC-SHIP-A', 'CC-SHIP-B']);
+    expect(downloadedFiles[1]).toBe('causalchain-review-CC-SHIP-A-inv-ship-a-0.md');
+    expect(exportedParts[1]).toContain('CC-SHIP-A');
+    expect(exportedParts[1]).not.toContain('CC-SHIP-B');
+  });
+
+  it('shows full alert, fallback attempts, deadline, and recorded zero elapsed time in review package details and export', async () => {
+    const fallbackReport = {
+      schema_version: '1',
+      investigation_id: 'inv-fallback-01',
+      generated_at: '2026-12-22T18:10:05Z',
+      mode: 'model_backed',
+      model: {
+        provider: 'nvidia_nemotron',
+        model: 'nvidia/nemotron-3.5-lightning-30b-a3b',
+        tool_calls: [
+          {
+            tool_name: 'get_tracking_evidence',
+            arguments: { tracking_id: 'CC-FB-001' },
+            evidence_ref: 'ev-1',
+            status: 'available',
+            duration_ms: 0,
+          },
+        ],
+        attempts: [
+          {
+            provider: 'gemini',
+            model: 'gemini-3.8-flash',
+            status: 'failed',
+            error_code: 'http_429',
+            duration_ms: 0,
+          },
+          {
+            provider: 'nvidia_nemotron',
+            model: 'nvidia/nemotron-3.5-lightning-30b-a3b',
+            status: 'accepted',
+            error_code: null,
+            duration_ms: 1420.5,
+          },
+        ],
+        total_deadline_seconds: 60,
+        elapsed_ms: 0,
+      },
+      tracking_id: 'CC-FB-001',
+      alert: {
+        alert_id: 'alert-fb-001',
+        alert_type: 'STALE_TRACKING',
+        summary: 'Tracking stalled after pickup.',
+        source: 'tracking-monitor',
+        triggered_at: '2026-12-22T18:10:00Z',
+        last_seen_sequence: 2,
+        expected_max_age_seconds: 900,
+      },
+      outcome: 'published_projection_trailing',
+      last_observed_stage: 'outbox_published',
+      evidence: [
+        {
+          ref_id: 'ev-1',
+          source: 'tracking_evidence_api',
+          tool_name: 'get_tracking_evidence',
+          target: '/api/v1/tracking/CC-FB-001/evidence',
+          status: 'available',
+          http_status: 200,
+          observed_at: '2026-12-22T18:10:02Z',
+          collected_at: '2026-12-22T18:10:02.050Z',
+          error_code: null,
+          error_detail: null,
+          data: makeEvidenceFixture({ tracking_id: 'CC-FB-001' }),
+        },
+      ],
+      findings: [
+        {
+          id: 'f-1',
+          statement: 'Accepted scan 3 ahead of projected scan 2.',
+          certainty: 'observed',
+          evidence_refs: ['ev-1'],
+          field_paths: ['ev-1:data.comparison.accepted_sequence'],
+        },
+      ],
+      alternative_explanations: [
+        {
+          id: 'alt-1',
+          explanation: 'Worker may be delayed.',
+          why_not_proven: 'Worker liveness absent.',
+          evidence_refs: ['ev-1'],
+          required_evidence: 'Read-only worker logs.',
+        },
+      ],
+      uncertainty_notes: [],
+      next_check: {
+        action: 'Check worker status in read-only mode.',
+        rationale: 'Verify stream consumption.',
+        evidence_refs: ['ev-1'],
+        read_only: true,
+      },
+      safety: {
+        read_only_tools_only: true,
+        database_credentials_exposed_to_model: false,
+        automatic_remediation_performed: false,
+        allowed_tools: ['get_tracking_evidence'],
+      },
+    };
+
+    const fetchMock = vi.fn().mockImplementation((input: string | URL) => {
+      const url = String(input);
+      if (url.includes('/api/v1/investigations')) {
+        return Promise.resolve(
+          new Response(JSON.stringify(fallbackReport), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+        );
+      }
+      return Promise.resolve(
+        new Response(JSON.stringify(makeSystemStatusBody()), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      );
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const exportedParts: string[] = [];
+    const OriginalBlob = globalThis.Blob;
+    vi.stubGlobal(
+      'Blob',
+      class CapturingBlob extends OriginalBlob {
+        constructor(parts?: BlobPart[], options?: BlobPropertyBag) {
+          super(parts, options);
+          if (parts && options?.type?.includes('text/markdown')) {
+            exportedParts.push(parts.map(String).join(''));
+          }
+        }
+      },
+    );
+    Object.defineProperty(URL, 'createObjectURL', {
+      configurable: true,
+      value: vi.fn().mockReturnValue('blob:mock-fallback'),
+    });
+    Object.defineProperty(URL, 'revokeObjectURL', { configurable: true, value: vi.fn() });
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+
+    renderConsole();
+    fireEvent.change(screen.getByLabelText('Investigation Tracking ID'), {
+      target: { value: 'CC-FB-001' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Investigate shipment' }));
+
+    await waitFor(() => {
+      expect(screen.getByText('Published — projection trailing')).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Review package' }));
+    const details = document.querySelector('#review-package-panel details')!;
+    expect(details).not.toHaveAttribute('open');
+    fireEvent.click(screen.getByText('Alert & Model Provenance'));
+    expect(details).toHaveTextContent('alert-fb-001');
+    expect(details).toHaveTextContent('tracking-monitor');
+    expect(details).toHaveTextContent('60s');
+    expect(details).toHaveTextContent('0 ms');
+    expect(details).toHaveTextContent(
+      'gemini/gemini-3.8-flash: failed (error_code=http_429) · 0 ms',
+    );
+    expect(details).toHaveTextContent(
+      'nvidia_nemotron/nvidia/nemotron-3.5-lightning-30b-a3b: accepted (error_code=null) · 1,420.5 ms',
+    );
+    const toolCallItems = details.querySelectorAll('[data-tool-call-item="true"]');
+    expect(toolCallItems).toHaveLength(fallbackReport.model.tool_calls.length);
+    for (const [idx, call] of fallbackReport.model.tool_calls.entries()) {
+      expect(toolCallItems[idx]).toHaveTextContent(
+        `${call.tool_name} args=${JSON.stringify(call.arguments)} → ${call.evidence_ref} (${call.status}) · ${call.duration_ms} ms`,
+      );
+    }
+
+    const callsBeforeExport = fetchMock.mock.calls.filter(([u]) =>
+      String(u).includes('/api/v1/investigations'),
+    ).length;
+    fireEvent.click(screen.getByRole('button', { name: 'Export Markdown' }));
+    const callsAfterExport = fetchMock.mock.calls.filter(([u]) =>
+      String(u).includes('/api/v1/investigations'),
+    ).length;
+    expect(callsAfterExport).toBe(callsBeforeExport);
+    expect(exportedParts[0]).toContain('- **Alert ID:** `alert-fb-001`');
+    expect(exportedParts[0]).toContain('- **Alert last seen sequence:** `2`');
+    expect(exportedParts[0]).toContain('- **Alert expected max age (s):** `900`');
+    expect(exportedParts[0]).toContain('- **Total deadline:** `60s`');
+    expect(exportedParts[0]).toContain('- **Elapsed time:** `0 ms`');
+    expect(exportedParts[0]).toContain(
+      '`gemini/gemini-3.8-flash`: `failed` (error_code=`http_429`) — `0 ms`',
+    );
+    expect(exportedParts[0]).toContain(
+      '`nvidia_nemotron/nvidia/nemotron-3.5-lightning-30b-a3b`: `accepted` (error_code=`null`) — `1,420.5 ms`',
+    );
+    for (const call of fallbackReport.model.tool_calls) {
+      expect(exportedParts[0]).toContain(
+        `\`${call.tool_name}\` args=\`${JSON.stringify(call.arguments)}\` → \`${call.evidence_ref}\` (\`${call.status}\`) — \`${call.duration_ms} ms\``,
+      );
+    }
   });
 });
