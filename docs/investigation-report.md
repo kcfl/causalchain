@@ -190,8 +190,9 @@ The operator console's **Review package** panel and local **Markdown export** sh
 - **Compact details section & Markdown `## Alert & Model Provenance`:**
   - Full validated `alert`: `alert_id`, `alert_type`, `source`, `summary`, `triggered_at`, `last_seen_sequence`, `expected_max_age_seconds` (explicit `null` preserved when unset; numeric `0` preserved when recorded).
   - Accepted `model.provider` / `model.model`.
+  - Validated `model.tool_calls[]` (`tool_name`, `arguments`, `evidence_ref`, `status`, `duration_ms` with `0` rendered as `0 ms`).
   - Optional provenance **only when present** in the displayed report (older reports omitting these fields still export cleanly without fabricated defaults):
     - `model.total_deadline_seconds`
     - `model.elapsed_ms` (recorded `0` renders as `0 ms`)
-    - `model.attempts[]` (`provider`, `model`, `status`, `error_code`, `duration_ms` with `0` preserved)
+    - `model.attempts[]` (`provider`, `model`, `status`, explicit `error_code` including `error_code=null`, and `duration_ms` with `0` preserved)
 - **Cross-shipment binding:** Rejects reports or exports whose evidence `data.tracking_id` disagrees with `report.tracking_id` or whose available records carry conflicting `shipment_id` UUIDs. After a failed investigation for shipment `B` while viewing shipment `A`, any retained report and export remain explicitly labeled and exported under shipment `A` only.

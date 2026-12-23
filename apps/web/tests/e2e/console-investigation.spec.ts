@@ -338,3 +338,94 @@ test('review package exports Markdown with zero extra calls and never exports A 
   expect(markdownAfterFail).not.toContain('CC-SHIP-B');
   expect(investigationBodies).toEqual(['CC-SHIP-A', 'CC-SHIP-B']);
 });
+
+test('review package details and downloaded Markdown match source tool_calls and attempt error_code=null with zero duration preserved', async ({
+  page,
+}) => {
+  const sourceReport = makeReport('CC-PROV-001');
+  sourceReport.model = {
+    provider: 'nvidia_nemotron',
+    model: 'nvidia/nemotron-3.5-lightning-30b-a3b',
+    tool_calls: [
+      {
+        tool_name: 'get_tracking_evidence',
+        arguments: { tracking_id: 'CC-PROV-001' },
+        evidence_ref: 'ev-1',
+        status: 'available',
+        duration_ms: 0,
+      },
+    ],
+    attempts: [
+      {
+        provider: 'gemini',
+        model: 'gemini-3.8-flash',
+        status: 'failed',
+        error_code: 'http_429',
+        duration_ms: 0,
+      },
+      {
+        provider: 'nvidia_nemotron',
+        model: 'nvidia/nemotron-3.5-lightning-30b-a3b',
+        status: 'accepted',
+        error_code: null,
+        duration_ms: 1420.5,
+      },
+    ],
+    total_deadline_seconds: 60,
+    elapsed_ms: 0,
+  } as typeof sourceReport.model;
+
+  let investigationCalls = 0;
+  await page.route('**/api/v1/system/status', async (route) => {
+    await route.fulfill({ status: 200, json: SYSTEM_STATUS_OK });
+  });
+  await page.route('**/api/v1/investigations', async (route) => {
+    investigationCalls += 1;
+    await route.fulfill({ status: 200, json: sourceReport });
+  });
+
+  await page.goto('/console');
+  await page.getByLabel('Investigation Tracking ID').fill('CC-PROV-001');
+  await page.getByRole('button', { name: 'Investigate shipment' }).click();
+  await expect(page.locator('[data-investigation-state="ready"]')).toBeVisible();
+  expect(investigationCalls).toBe(1);
+
+  await page.getByRole('button', { name: 'Review package' }).click();
+  const details = page.locator('[data-package-details="true"]');
+  await details.getByText('Alert & Model Provenance').click();
+
+  const expectedCall = sourceReport.model.tool_calls[0]!;
+  const callArgs = JSON.stringify(expectedCall.arguments);
+  const toolCallItem = details.locator('[data-tool-call-item="true"]');
+  await expect(toolCallItem).toHaveCount(1);
+  await expect(toolCallItem).toContainText(expectedCall.tool_name);
+  await expect(toolCallItem).toContainText(callArgs);
+  await expect(toolCallItem).toContainText(expectedCall.evidence_ref);
+  await expect(toolCallItem).toContainText(`(${expectedCall.status})`);
+  await expect(toolCallItem).toContainText('0\u00a0ms');
+
+  const attemptsRow = details.locator('[data-package-attempts="true"]');
+  await expect(attemptsRow).toContainText(
+    'gemini/gemini-3.8-flash: failed (error_code=http_429) · 0\u00a0ms',
+  );
+  await expect(attemptsRow).toContainText(
+    'nvidia_nemotron/nvidia/nemotron-3.5-lightning-30b-a3b: accepted (error_code=null) · 1,420.5\u00a0ms',
+  );
+
+  const downloadPromise = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Export Markdown' }).click();
+  const download = await downloadPromise;
+  const downloadPath = await download.path();
+  const markdown = downloadPath ? await readFile(downloadPath, 'utf8') : '';
+
+  expect(markdown).toContain(
+    `\`${expectedCall.tool_name}\` args=\`${callArgs}\` → \`${expectedCall.evidence_ref}\` (\`${expectedCall.status}\`) — \`0 ms\``,
+  );
+  expect(markdown).toContain(
+    '`gemini/gemini-3.8-flash`: `failed` (error_code=`http_429`) — `0 ms`',
+  );
+  expect(markdown).toContain(
+    '`nvidia_nemotron/nvidia/nemotron-3.5-lightning-30b-a3b`: `accepted` (error_code=`null`) — `1,420.5 ms`',
+  );
+  expect(investigationCalls).toBe(1);
+});

@@ -10,6 +10,7 @@ import {
   type NextHumanCheck,
   type SafetyBoundary,
   type StaleTrackingAlert,
+  type ToolCallRecord,
 } from '../../services/api/investigationReport';
 
 export interface ReviewPackageCitation {
@@ -36,6 +37,7 @@ export interface ReviewPackageObservationTime {
 export interface ReviewPackageProvenance {
   provider: string;
   model: string;
+  toolCalls: ToolCallRecord[];
   attempts?: ModelAttemptRecord[];
   totalDeadlineSeconds?: number | null;
   elapsedMs?: number | null;
@@ -143,6 +145,7 @@ export function buildReviewPackage(report: InvestigationReport): ReviewPackage {
   const provenance: ReviewPackageProvenance = {
     provider: report.model.provider,
     model: report.model.model,
+    toolCalls: report.model.tool_calls,
     ...(report.model.attempts !== undefined ? { attempts: report.model.attempts } : {}),
     ...(report.model.total_deadline_seconds !== undefined
       ? { totalDeadlineSeconds: report.model.total_deadline_seconds }
@@ -356,13 +359,22 @@ export function formatReviewPackageMarkdown(
     } else {
       lines.push('- **Provider attempts:**');
       for (const attempt of pkg.provenance.attempts) {
-        const errorPart = attempt.error_code
-          ? ` (error_code=${inlineCode(attempt.error_code)})`
-          : '';
+        const errorCode = attempt.error_code === null ? 'null' : attempt.error_code;
         lines.push(
-          `  - ${inlineCode(`${attempt.provider}/${attempt.model}`)}: ${inlineCode(attempt.status)}${errorPart} — ${inlineCode(formatPlainLatencyMs(attempt.duration_ms))}`,
+          `  - ${inlineCode(`${attempt.provider}/${attempt.model}`)}: ${inlineCode(attempt.status)} (error_code=${inlineCode(errorCode)}) — ${inlineCode(formatPlainLatencyMs(attempt.duration_ms))}`,
         );
       }
+    }
+  }
+
+  if (pkg.provenance.toolCalls.length === 0) {
+    lines.push('- **Tool calls:** none recorded');
+  } else {
+    lines.push('- **Tool calls:**');
+    for (const call of pkg.provenance.toolCalls) {
+      lines.push(
+        `  - ${inlineCode(call.tool_name)} args=${inlineCode(JSON.stringify(call.arguments))} → ${inlineCode(call.evidence_ref)} (${inlineCode(call.status)}) — ${inlineCode(formatPlainLatencyMs(call.duration_ms))}`,
+      );
     }
   }
 

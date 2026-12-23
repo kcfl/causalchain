@@ -1056,7 +1056,7 @@ describe('ConsolePage', () => {
             arguments: { tracking_id: 'CC-FB-001' },
             evidence_ref: 'ev-1',
             status: 'available',
-            duration_ms: 10,
+            duration_ms: 0,
           },
         ],
         attempts: [
@@ -1194,7 +1194,19 @@ describe('ConsolePage', () => {
     expect(details).toHaveTextContent('tracking-monitor');
     expect(details).toHaveTextContent('60s');
     expect(details).toHaveTextContent('0 ms');
-    expect(details).toHaveTextContent('gemini/gemini-3.8-flash: failed (http_429)');
+    expect(details).toHaveTextContent(
+      'gemini/gemini-3.8-flash: failed (error_code=http_429) · 0 ms',
+    );
+    expect(details).toHaveTextContent(
+      'nvidia_nemotron/nvidia/nemotron-3.5-lightning-30b-a3b: accepted (error_code=null) · 1,420.5 ms',
+    );
+    const toolCallItems = details.querySelectorAll('[data-tool-call-item="true"]');
+    expect(toolCallItems).toHaveLength(fallbackReport.model.tool_calls.length);
+    for (const [idx, call] of fallbackReport.model.tool_calls.entries()) {
+      expect(toolCallItems[idx]).toHaveTextContent(
+        `${call.tool_name} args=${JSON.stringify(call.arguments)} → ${call.evidence_ref} (${call.status}) · ${call.duration_ms} ms`,
+      );
+    }
 
     const callsBeforeExport = fetchMock.mock.calls.filter(([u]) =>
       String(u).includes('/api/v1/investigations'),
@@ -1209,6 +1221,16 @@ describe('ConsolePage', () => {
     expect(exportedParts[0]).toContain('- **Alert expected max age (s):** `900`');
     expect(exportedParts[0]).toContain('- **Total deadline:** `60s`');
     expect(exportedParts[0]).toContain('- **Elapsed time:** `0 ms`');
-    expect(exportedParts[0]).toContain('error_code=`http_429`');
+    expect(exportedParts[0]).toContain(
+      '`gemini/gemini-3.8-flash`: `failed` (error_code=`http_429`) — `0 ms`',
+    );
+    expect(exportedParts[0]).toContain(
+      '`nvidia_nemotron/nvidia/nemotron-3.5-lightning-30b-a3b`: `accepted` (error_code=`null`) — `1,420.5 ms`',
+    );
+    for (const call of fallbackReport.model.tool_calls) {
+      expect(exportedParts[0]).toContain(
+        `\`${call.tool_name}\` args=\`${JSON.stringify(call.arguments)}\` → \`${call.evidence_ref}\` (\`${call.status}\`) — \`${call.duration_ms} ms\``,
+      );
+    }
   });
 });

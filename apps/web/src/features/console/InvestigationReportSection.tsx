@@ -758,7 +758,7 @@ export function InvestigationReportSection() {
                     )}
                   </dl>
                   {reviewPackage.provenance.attempts !== undefined && (
-                    <div className={styles.attemptRow}>
+                    <div className={styles.attemptRow} data-package-attempts="true">
                       <span className={styles.attemptLabel}>Provider attempts:</span>
                       {reviewPackage.provenance.attempts.length === 0 ? (
                         <span className={styles.evidenceHint}>none recorded</span>
@@ -775,14 +775,39 @@ export function InvestigationReportSection() {
                             }`}
                             translate="no"
                           >
-                            {attempt.provider}/{attempt.model}: {attempt.status}
-                            {attempt.error_code ? ` (${attempt.error_code})` : ''} ·{' '}
+                            {attempt.provider}/{attempt.model}: {attempt.status} (error_code=
+                            {attempt.error_code === null ? 'null' : attempt.error_code}) ·{' '}
                             {formatLatencyMs(attempt.duration_ms)}
                           </code>
                         ))
                       )}
                     </div>
                   )}
+                  <div className={styles.toolCallSection} data-package-tool-calls="true">
+                    <span className={styles.attemptLabel}>Tool calls:</span>
+                    {reviewPackage.provenance.toolCalls.length === 0 ? (
+                      <span className={styles.evidenceHint}>none recorded</span>
+                    ) : (
+                      <ul className={styles.toolCallList}>
+                        {reviewPackage.provenance.toolCalls.map((call, idx) => (
+                          <li
+                            key={`${call.tool_name}-${call.evidence_ref}-${idx}`}
+                            className={styles.toolCallItem}
+                            data-tool-call-item="true"
+                          >
+                            <code
+                              className={`${styles.mono} ${styles.attemptChip}`}
+                              translate="no"
+                            >
+                              {call.tool_name} args={JSON.stringify(call.arguments)} →{' '}
+                              {call.evidence_ref} ({call.status}) ·{' '}
+                              {formatLatencyMs(call.duration_ms)}
+                            </code>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
                 </div>
               </details>
             </article>

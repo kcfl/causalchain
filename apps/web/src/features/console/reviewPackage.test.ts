@@ -204,6 +204,22 @@ describe('reviewPackage', () => {
   });
 
   it('includes full alert, fallback attempts, deadline budget, and preserves recorded zero values', () => {
+    const toolCalls = [
+      {
+        tool_name: 'get_tracking_evidence' as const,
+        arguments: { tracking_id: 'CC-SHIP-A' },
+        evidence_ref: 'ev-1',
+        status: 'unavailable' as const,
+        duration_ms: 0,
+      },
+      {
+        tool_name: 'get_tracking_evidence' as const,
+        arguments: { tracking_id: 'CC-SHIP-A' },
+        evidence_ref: 'ev-2',
+        status: 'available' as const,
+        duration_ms: 14.5,
+      },
+    ];
     const fallbackReport = makeReport({
       alert: {
         alert_id: 'alert-fallback-001',
@@ -217,7 +233,7 @@ describe('reviewPackage', () => {
       model: {
         provider: 'nvidia_nemotron',
         model: 'nvidia/nemotron-3.5-lightning-30b-a3b',
-        tool_calls: makeReport().model.tool_calls,
+        tool_calls: toolCalls,
         attempts: [
           {
             provider: 'gemini',
@@ -241,6 +257,7 @@ describe('reviewPackage', () => {
 
     const pkg = buildReviewPackage(fallbackReport);
     expect(pkg.alert).toEqual(fallbackReport.alert);
+    expect(pkg.provenance.toolCalls).toEqual(toolCalls);
     expect(pkg.provenance.attempts).toHaveLength(2);
     expect(pkg.provenance.totalDeadlineSeconds).toBe(60);
     expect(pkg.provenance.elapsedMs).toBe(0);
@@ -262,7 +279,14 @@ describe('reviewPackage', () => {
       '`gemini/gemini-3.8-flash`: `failed` (error_code=`http_429`) — `0 ms`',
     );
     expect(md).toContain(
-      '`nvidia_nemotron/nvidia/nemotron-3.5-lightning-30b-a3b`: `accepted` — `19,504.39 ms`',
+      '`nvidia_nemotron/nvidia/nemotron-3.5-lightning-30b-a3b`: `accepted` (error_code=`null`) — `19,504.39 ms`',
+    );
+    expect(md).toContain('- **Tool calls:**');
+    expect(md).toContain(
+      '`get_tracking_evidence` args=`{"tracking_id":"CC-SHIP-A"}` → `ev-1` (`unavailable`) — `0 ms`',
+    );
+    expect(md).toContain(
+      '`get_tracking_evidence` args=`{"tracking_id":"CC-SHIP-A"}` → `ev-2` (`available`) — `14.5 ms`',
     );
   });
 
