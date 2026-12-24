@@ -9,7 +9,7 @@ CausalChain is an autonomous, **read-only** incident investigation framework bui
 - **Shipment scanner (`services/scanner`, `127.0.0.1:8001`)**: Simulated shipment ingestion service backed by PostgreSQL 17 with versioned idempotent SQL migrations (`0001` + `0002`, `scanner-migrate`), least-privilege DB roles (`scanner_app`, `api_readonly`, `publisher_app`, `worker_app`), append-only `shipment_events`, and transactional `shipment_outbox` (see [`docs/shipment-ingestion.md`](./docs/shipment-ingestion.md)).
 - **Asynchronous tracking pipeline (`services/pipeline`)**: Separate non-root `outbox-publisher` (internal `:9101`) and `tracking-worker` (internal `:9102`) services using Redis Streams (`causalchain:shipments:v1`, consumer group `tracking-projector-v1`), AOF persistence (`redis_data`), `noeviction`, PG-backed replay reconciliation, idempotent atomic projections, and sequence-gap buffering (see [`docs/tracking-pipeline.md`](./docs/tracking-pipeline.md)).
 - **Read-only investigator (`services/investigator`, `127.0.0.1:8002`)**: Separate non-root, read-only container with **zero** PostgreSQL/Redis credentials, Docker socket access, or remediation tools. Exposes `POST /api/v1/investigations`, `GET /health/live`, `GET /health/ready`, and CLI `python -m app.cli`. Gives the configured model a single read-only tool (`get_tracking_evidence` calling `GET /api/v1/tracking/{tracking_id}/evidence`), supports ordered provider failover (primary default `gemini`, optional fallback `nvidia_nemotron`), enforces one `60s` total monotonic deadline (`20s` primary attempt cap when fallback is configured), validates qualified `ev-N:<dotted.path>` citations, logs sanitized schema validation errors, and derives operator-facing sequence comparisons deterministically from collected evidence (see [`docs/investigation-report.md`](./docs/investigation-report.md) and [`docs/review-package-mapping.md`](./docs/review-package-mapping.md)).
-- **Web dashboard (`apps/web`)**: React/Vite app with landing page (`/`), customer tracking view (`/track`), and read-only operator console (`/console`) covering system readiness, per-shipment pipeline evidence, and investigation report execution with citation navigation.
+- **Web dashboard (`apps/web`)**: React/Vite app with landing page (`/`), customer tracking view (`/track`), and read-only operator console (`/console`) covering system readiness, per-shipment pipeline evidence, investigation report execution with citation navigation, and a local **Review package** panel with Markdown export (zero extra model calls).
 
 ### Current Investigator Scope & Limitations
 - Uses **one** read-only tool (`get_tracking_evidence`); direct `tracking-worker` liveness, container state, and logs are **not** collected by the investigator today.
@@ -65,6 +65,29 @@ docker compose up -d --build --wait
 ```
 
 Only `127.0.0.1:8000` (`api`), `127.0.0.1:8001` (`scanner`), and `127.0.0.1:8002` (`investigator`) are published. PostgreSQL, Redis, `outbox-publisher`, and `tracking-worker` remain internal to the Compose network.
+
+To run the web dashboard locally against the running stack (serves `http://127.0.0.1:5173` and proxies `/api/v1/investigations` to `:8002` and `/api` + `/health` to `:8000`):
+
+```bash
+cd apps/web
+npm ci
+npm run dev
+```
+
+Open `http://127.0.0.1:5173/console` for readiness, per-shipment pipeline evidence, investigation execution, and Markdown review-package export.
+
+## Submission Evidence
+
+Retained, sanitized live model-backed reports and operator-console Markdown exports from isolated demo shipments (`nvidia_nemotron` / `nvidia/nemotron-3.5-lightning-30b-a3b`):
+
+| Case | Outcome / Stage | Tracking ID | Report & Export |
+| --- | --- | --- | --- |
+| **Lagging** | `published_projection_trailing` / `outbox_published` (`seq 2` vs `seq 1`) | `CC-PR10-LIVE-01` | [`lagging.json`](./docs/submission/lagging.json) · [`lagging.md`](./docs/submission/lagging.md) |
+| **Recovered** | `caught_up` / `projected` (`seq 2` vs `seq 2`, `lag=0`) | `CC-PR10-CAUGHT-02` | [`recovered.json`](./docs/submission/recovered.json) · [`recovered.md`](./docs/submission/recovered.md) |
+| **Unknown ID** | `insufficient_evidence` / `unknown` (HTTP `404` `NOT_FOUND`) | `CC-PR12-UNKNOWN-01` | [`unknown.json`](./docs/submission/unknown.json) · [`unknown.md`](./docs/submission/unknown.md) |
+
+- **Investigation traces:** [`docs/submission/traces.md`](./docs/submission/traces.md) (tool calls, field citations, decisions, run history including earlier failed attempts before retry / PR #12)
+- **Model & tool usage declaration:** [`docs/submission/usage.md`](./docs/submission/usage.md) — **3 accepted provider attempts** and **4 read-only evidence lookups** (`2 + 1 + 1`) across the three retained successful reports (**excluding earlier failed requests**). **Prompt, completion, and total token counts are unrecorded**; billed usage, total model turns, costs, provider snapshot revisions, and development-assistant token totals are also unrecorded.
 
 ## Key Endpoints
 
