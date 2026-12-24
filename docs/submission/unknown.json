@@ -1,0 +1,104 @@
+{
+  "schema_version": "1",
+  "investigation_id": "66cf6205-0bf3-488f-ba37-d096a200c2ec",
+  "generated_at": "2026-12-23T17:59:46.761340Z",
+  "mode": "model_backed",
+  "model": {
+    "provider": "nvidia_nemotron",
+    "model": "nvidia/nemotron-3.5-lightning-30b-a3b",
+    "tool_calls": [
+      {
+        "tool_name": "get_tracking_evidence",
+        "arguments": {
+          "tracking_id": "CC-PR12-UNKNOWN-01"
+        },
+        "evidence_ref": "ev-1",
+        "status": "not_found",
+        "duration_ms": 20.69
+      }
+    ],
+    "attempts": [
+      {
+        "provider": "nvidia_nemotron",
+        "model": "nvidia/nemotron-3.5-lightning-30b-a3b",
+        "status": "accepted",
+        "error_code": null,
+        "duration_ms": 25947.4
+      }
+    ],
+    "total_deadline_seconds": 60,
+    "elapsed_ms": 25947.5
+  },
+  "tracking_id": "CC-PR12-UNKNOWN-01",
+  "alert": {
+    "alert_id": "97c88eae-4f71-426a-9cdc-e2317c023312",
+    "alert_type": "STALE_TRACKING",
+    "summary": "Tracking status has not progressed as expected for this shipment.",
+    "source": "operator-console",
+    "triggered_at": "2026-12-23T17:59:20.803000Z",
+    "last_seen_sequence": null,
+    "expected_max_age_seconds": null
+  },
+  "outcome": "insufficient_evidence",
+  "last_observed_stage": "unknown",
+  "evidence": [
+    {
+      "ref_id": "ev-1",
+      "source": "tracking_evidence_api",
+      "tool_name": "get_tracking_evidence",
+      "target": "/api/v1/tracking/CC-PR12-UNKNOWN-01/evidence",
+      "status": "not_found",
+      "http_status": 404,
+      "observed_at": "2026-12-23T17:59:23.006030Z",
+      "collected_at": "2026-12-23T17:59:23.006030Z",
+      "error_code": "NOT_FOUND",
+      "error_detail": "Shipment not found.",
+      "data": null
+    }
+  ],
+  "findings": [
+    {
+      "id": "f-1",
+      "statement": "Evidence source reported status=not_found (error_code=NOT_FOUND); sequence comparison is unavailable.",
+      "certainty": "uncertain",
+      "evidence_refs": [
+        "ev-1"
+      ],
+      "field_paths": [
+        "ev-1:status",
+        "ev-1:error_code",
+        "ev-1:http_status"
+      ]
+    }
+  ],
+  "alternative_explanations": [
+    {
+      "id": "alt-1",
+      "explanation": "Tracking ID may be mistyped, uningested, or from another environment.",
+      "why_not_proven": "The evidence API only confirms no matching shipment exists here.",
+      "evidence_refs": [
+        "ev-1"
+      ],
+      "required_evidence": "Source order or scanner ingestion record confirming ID and environment."
+    }
+  ],
+  "uncertainty_notes": [
+    "The tracking evidence API reported the shipment was not found; no events could be verified."
+  ],
+  "next_check": {
+    "action": "Verify the tracking ID and inspect scanner ingestion logs (read-only).",
+    "rationale": "A 404 cannot distinguish an unknown tracking ID from an uningested shipment.",
+    "evidence_refs": [
+      "ev-1"
+    ],
+    "read_only": true
+  },
+  "safety": {
+    "read_only_tools_only": true,
+    "database_credentials_exposed_to_model": false,
+    "automatic_remediation_performed": false,
+    "allowed_tools": [
+      "get_tracking_evidence"
+    ]
+  }
+}

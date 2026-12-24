@@ -1,0 +1,238 @@
+{
+  "schema_version": "1",
+  "investigation_id": "4b3b2818-332d-4d63-9870-dccb6848bbb2",
+  "generated_at": "2026-12-23T17:20:48.883929Z",
+  "mode": "model_backed",
+  "model": {
+    "provider": "nvidia_nemotron",
+    "model": "nvidia/nemotron-3.5-lightning-30b-a3b",
+    "tool_calls": [
+      {
+        "tool_name": "get_tracking_evidence",
+        "arguments": {
+          "tracking_id": "CC-PR10-LIVE-01"
+        },
+        "evidence_ref": "ev-1",
+        "status": "available",
+        "duration_ms": 36.66
+      },
+      {
+        "tool_name": "get_tracking_evidence",
+        "arguments": {
+          "tracking_id": "CC-PR10-LIVE-01"
+        },
+        "evidence_ref": "ev-2",
+        "status": "available",
+        "duration_ms": 27.47
+      }
+    ],
+    "attempts": [
+      {
+        "provider": "nvidia_nemotron",
+        "model": "nvidia/nemotron-3.5-lightning-30b-a3b",
+        "status": "accepted",
+        "error_code": null,
+        "duration_ms": 33655.71
+      }
+    ],
+    "total_deadline_seconds": 60,
+    "elapsed_ms": 33655.76
+  },
+  "tracking_id": "CC-PR10-LIVE-01",
+  "alert": {
+    "alert_id": "31dc544f-d4d9-4ae9-ace5-968e6996d17b",
+    "alert_type": "STALE_TRACKING",
+    "summary": "Tracking status has not progressed as expected for this shipment.",
+    "source": "operator-console",
+    "triggered_at": "2026-12-23T17:20:15.217000Z",
+    "last_seen_sequence": null,
+    "expected_max_age_seconds": null
+  },
+  "outcome": "published_projection_trailing",
+  "last_observed_stage": "outbox_published",
+  "evidence": [
+    {
+      "ref_id": "ev-1",
+      "source": "tracking_evidence_api",
+      "tool_name": "get_tracking_evidence",
+      "target": "/api/v1/tracking/CC-PR10-LIVE-01/evidence",
+      "status": "available",
+      "http_status": 200,
+      "observed_at": "2026-12-23T17:20:20.394207Z",
+      "collected_at": "2026-12-23T17:20:20.396596Z",
+      "error_code": null,
+      "error_detail": null,
+      "data": {
+        "tracking_id": "CC-PR10-LIVE-01",
+        "shipment_id": "e7639641-1168-4fd7-801d-2fc6ee91037a",
+        "observed_at": "2026-12-23T17:20:20.394207Z",
+        "accepted": {
+          "event_id": "aebfbd74-4d13-4541-a1df-a9c9aea9b043",
+          "sequence": 2,
+          "event_type": "PICKED_UP",
+          "facility_id": "DEL",
+          "correlation_id": "2a58af1b-38d4-418b-b5ca-3073491c3877",
+          "occurred_at": "2026-12-23T17:20:06Z",
+          "ingested_at": "2026-12-23T17:20:09.670232Z",
+          "outbox": {
+            "outbox_id": "d94c3c31-c976-41e9-b2d2-bda52eaabe2a",
+            "status": "PUBLISHED",
+            "created_at": "2026-12-23T17:20:09.670232Z",
+            "published_at": "2026-12-23T17:20:09.960145Z",
+            "attempt_count": 1,
+            "stream_message_id": "1798046409958-0",
+            "last_error": null
+          }
+        },
+        "projection": {
+          "event_id": "3da8bae0-dd6f-4a04-96d4-31f75287c96b",
+          "sequence": 1,
+          "event_type": "SHIPMENT_CREATED",
+          "facility_id": "DEL",
+          "correlation_id": "da92e730-efbe-432a-b79c-4cd0decb4d4b",
+          "occurred_at": "2026-12-23T17:10:06Z",
+          "ingested_at": "2026-12-23T17:20:07.046877Z",
+          "projected_at": "2026-12-23T17:20:07.171564Z"
+        },
+        "comparison": {
+          "accepted_sequence": 2,
+          "projected_sequence": 1,
+          "projection_lag_events": 1,
+          "projection_caught_up": false
+        },
+        "redis_consumer_group": {
+          "scope": "consumer_group_wide",
+          "status": "available",
+          "stream": "causalchain:shipments:v1",
+          "consumer_group": "tracking-projector-v1",
+          "pending_entries": 0,
+          "lag": 1,
+          "consumers": 1,
+          "error": null
+        }
+      }
+    },
+    {
+      "ref_id": "ev-2",
+      "source": "tracking_evidence_api",
+      "tool_name": "get_tracking_evidence",
+      "target": "/api/v1/tracking/CC-PR10-LIVE-01/evidence",
+      "status": "available",
+      "http_status": 200,
+      "observed_at": "2026-12-23T17:20:29.138581Z",
+      "collected_at": "2026-12-23T17:20:29.142027Z",
+      "error_code": null,
+      "error_detail": null,
+      "data": {
+        "tracking_id": "CC-PR10-LIVE-01",
+        "shipment_id": "e7639641-1168-4fd7-801d-2fc6ee91037a",
+        "observed_at": "2026-12-23T17:20:29.138581Z",
+        "accepted": {
+          "event_id": "aebfbd74-4d13-4541-a1df-a9c9aea9b043",
+          "sequence": 2,
+          "event_type": "PICKED_UP",
+          "facility_id": "DEL",
+          "correlation_id": "2a58af1b-38d4-418b-b5ca-3073491c3877",
+          "occurred_at": "2026-12-23T17:20:06Z",
+          "ingested_at": "2026-12-23T17:20:09.670232Z",
+          "outbox": {
+            "outbox_id": "d94c3c31-c976-41e9-b2d2-bda52eaabe2a",
+            "status": "PUBLISHED",
+            "created_at": "2026-12-23T17:20:09.670232Z",
+            "published_at": "2026-12-23T17:20:09.960145Z",
+            "attempt_count": 1,
+            "stream_message_id": "1798046409958-0",
+            "last_error": null
+          }
+        },
+        "projection": {
+          "event_id": "3da8bae0-dd6f-4a04-96d4-31f75287c96b",
+          "sequence": 1,
+          "event_type": "SHIPMENT_CREATED",
+          "facility_id": "DEL",
+          "correlation_id": "da92e730-efbe-432a-b79c-4cd0decb4d4b",
+          "occurred_at": "2026-12-23T17:10:06Z",
+          "ingested_at": "2026-12-23T17:20:07.046877Z",
+          "projected_at": "2026-12-23T17:20:07.171564Z"
+        },
+        "comparison": {
+          "accepted_sequence": 2,
+          "projected_sequence": 1,
+          "projection_lag_events": 1,
+          "projection_caught_up": false
+        },
+        "redis_consumer_group": {
+          "scope": "consumer_group_wide",
+          "status": "available",
+          "stream": "causalchain:shipments:v1",
+          "consumer_group": "tracking-projector-v1",
+          "pending_entries": 0,
+          "lag": 1,
+          "consumers": 1,
+          "error": null
+        }
+      }
+    }
+  ],
+  "findings": [
+    {
+      "id": "f-1",
+      "statement": "Accepted sequence 2 is ahead of projected sequence 1 (lag=1 event, projection_caught_up=false). Outbox status is PUBLISHED.",
+      "certainty": "observed",
+      "evidence_refs": [
+        "ev-2"
+      ],
+      "field_paths": [
+        "ev-2:data.comparison.accepted_sequence",
+        "ev-2:data.comparison.projected_sequence",
+        "ev-2:data.comparison.projection_lag_events",
+        "ev-2:data.comparison.projection_caught_up",
+        "ev-2:data.accepted.outbox.status"
+      ]
+    }
+  ],
+  "alternative_explanations": [
+    {
+      "id": "alt-1",
+      "explanation": "Redis consumer group lag of 1 may be contributing to delayed projection catch-up",
+      "why_not_proven": "Lag alone does not confirm root cause; outbox already PUBLISHED",
+      "evidence_refs": [
+        "ev-1",
+        "ev-2"
+      ],
+      "required_evidence": "Direct worker liveness logs or per-consumer offset details"
+    },
+    {
+      "id": "alt-2",
+      "explanation": "No new physical scan occurred after the latest recorded event (sequence 2)",
+      "why_not_proven": "Evidence API omits upstream scanner logs and alert thresholds",
+      "evidence_refs": [
+        "ev-1",
+        "ev-2"
+      ],
+      "required_evidence": "Recent scanner ingestion logs and stale-alert configuration"
+    }
+  ],
+  "uncertainty_notes": [
+    "Redis consumer group lag of 1 is observed but not directly confirmed as the cause of stalled projection catch-up",
+    "Upstream scanner activity and alert thresholds are not included in this evidence",
+    "No direct tracking-worker liveness observation is included in the collected evidence; naming a stopped worker as the confirmed cause requires additional evidence."
+  ],
+  "next_check": {
+    "action": "Verify projection catch-up status and consumer group details (read-only)",
+    "rationale": "Outbox is PUBLISHED but projection_caught_up is false; need to confirm whether lag is persistent or transient",
+    "evidence_refs": [
+      "ev-1",
+      "ev-2"
+    ],
+    "read_only": true
+  },
+  "safety": {
+    "read_only_tools_only": true,
+    "database_credentials_exposed_to_model": false,
+    "automatic_remediation_performed": false,
+    "allowed_tools": [
+      "get_tracking_evidence"
+    ]
+  }
+}

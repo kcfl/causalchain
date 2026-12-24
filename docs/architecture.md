@@ -4,31 +4,22 @@ CausalChain is an autonomous, **read-only** incident investigation framework for
 
 ## Component Status
 
-| Component | Purpose | Status (Phase 3B.2) |
+| Component | Purpose | Status |
 |---|---|---|
-| **Investigation API (`services/api`)** | Read-only-boundary FastAPI service with health checks, readiness probing, `GET /api/v1/tracking/{tracking_id}`, structured UTC logs, and OpenAPI docs | **Implemented** |
+| **Investigation API (`services/api`)** | Strictly read-only FastAPI service (`api_readonly` DB role) with health checks, readiness probing, `GET /api/v1/tracking/{tracking_id}`, `GET /api/v1/tracking/{tracking_id}/evidence`, structured UTC logs, and OpenAPI docs | **Implemented** |
 | **Shipment Scanner (`services/scanner`)** | Authoritative simulated shipment ingestion API with transactional outbox, idempotency, state transitions, and least-privilege DB role | **Implemented** |
 | **PostgreSQL 17 (`postgres`)** | Authoritative event store (`shipments`, append-only `shipment_events`, `shipment_outbox`) and tracking projections (`tracking_projections`, `tracking_events`, `tracking_pending_events`) | **Implemented (migrated via `scanner-migrate`)** |
 | **Redis 7.4 (`redis`)** | Durable Streams broker (`causalchain:shipments:v1`, AOF `everysec`, `redis_data` volume, `noeviction`) | **Implemented** |
 | **Outbox Publisher & Tracking Worker (`services/pipeline`)** | Separate `outbox-publisher` (claims `shipment_outbox`, publishes to Redis Streams, reconciles missing entries) and `tracking-worker` (consumer group `tracking-projector-v1`, idempotent gap-buffered projections) | **Implemented** |
+| **AI Investigation Engine (`services/investigator`)** | Read-only single-tool investigator (`POST /api/v1/investigations`, zero DB/Redis credentials, calls merged `/evidence` API; see [`docs/investigation-report.md`](./investigation-report.md) and [`docs/submission/traces.md`](./submission/traces.md)) | **Implemented (live reports retained in `docs/submission/`)** |
+| **Web Dashboard (`apps/web`)** | React/Vite app with landing page (`/`), customer tracking (`/track`), and operator console (`/console`) with evidence view, investigation runner, and local Markdown review-package export (see [`docs/review-package-mapping.md`](./review-package-mapping.md)) | **Implemented** |
 | **Independent Observability** | Prometheus metrics, structured logs, and traces outside the investigator | *Planned (not implemented)* |
 | **Read-Only Investigation Gateway** | Potential Rust + Axum boundary enforcing strict read-only queries | *Planned (not implemented)* |
-| **AI Investigation Engine** | Read-only single-tool investigator (`services/investigator`, `POST /api/v1/investigations`, zero DB/Redis credentials, calls merged `/evidence` API) | **Implemented (fixture-verified; live model-backed run pending LLM config)** |
-| **Dashboard** | Web UI for inspecting investigations, causal graphs, and approval packages | *Planned (not implemented)* |
 | **Isolated Fault Simulator** | Separate harness for reproducing controlled failures against the demo platform | *Planned (not implemented)* |
 
-## Current Runtime Topology (Phase 2A)
+## Current Runtime Topology
 
-```mermaid
-flowchart LR
-    Host["Local Host<br/>127.0.0.1:8000"] --> API["causalchain-api<br/>FastAPI / Uvicorn<br/>(non-root, read-only)"]
-    subgraph Net["Isolated Compose Network (internal)"]
-        API -- "SELECT 1 (asyncpg)" --> PG[("postgres:17-alpine<br/>named volume")]
-        API -- "PING (redis-py async)" --> RD[("redis:7.4-alpine")]
-    end
-```
-
-Only `127.0.0.1:8000` is published to the host. PostgreSQL and Redis have no host port bindings.
+See the Mermaid topology diagram in [`README.md`](../README.md#architecture) for all running services (`api`, `scanner`, `outbox-publisher`, `tracking-worker`, `investigator`, `postgres`, `redis`, and `apps/web`). Only `127.0.0.1:8000` (`api`), `127.0.0.1:8001` (`scanner`), and `127.0.0.1:8002` (`investigator`) are published to the host; PostgreSQL, Redis, `outbox-publisher`, and `tracking-worker` remain internal to the Compose network.
 
 ## Target Separation of Concerns (Planned)
 
