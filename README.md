@@ -78,6 +78,8 @@ Open `http://127.0.0.1:5173/console` for readiness, per-shipment pipeline eviden
 
 ## Submission Evidence
 
+- **System design & safety architecture (3-page PDF):** [`docs/submission/design.pdf`](./docs/submission/design.pdf) (topology, end-to-end flow, single-tool validation, safety boundaries, audited live evidence, limitations, and roadmap)
+
 Retained, sanitized live model-backed reports and operator-console Markdown exports from isolated demo shipments (`nvidia_nemotron` / `nvidia/nemotron-3.5-lightning-30b-a3b`):
 
 | Case | Outcome / Stage | Tracking ID | Report & Export |
