@@ -10,6 +10,7 @@ from typing import Any
 import httpx
 
 from app.schemas import ALLOWED_TOOL_NAME, EvidenceRecord, validate_tracking_id
+from app.schemas_v2 import PIPELINE_HEALTH_TOOL_NAME, EvidenceRecordV2
 
 logger = logging.getLogger("causalchain.investigator.evidence_tool")
 
@@ -58,6 +59,45 @@ def _validate_evidence_payload(payload: object, expected_tracking_id: str) -> da
         return None
     if redis_group.get("status") not in {"available", "unavailable"}:
         return None
+    return observed
+
+
+_REQUIRED_PIPELINE_HEALTH_KEYS = frozenset(
+    {
+        "observed_at",
+        "outbox",
+        "projections",
+        "redis_consumer_group",
+        "worker_probe",
+        "publisher_probe",
+    }
+)
+_PROBE_STATUSES = frozenset({"healthy", "unhealthy", "unavailable"})
+
+
+def _validate_pipeline_health_payload(payload: object) -> datetime | None:
+    if not isinstance(payload, dict):
+        return None
+    if not _REQUIRED_PIPELINE_HEALTH_KEYS.issubset(payload.keys()):
+        return None
+    observed = _parse_utc_iso(payload.get("observed_at"))
+    if observed is None:
+        return None
+    if not isinstance(payload.get("outbox"), dict):
+        return None
+    if not isinstance(payload.get("projections"), dict):
+        return None
+    redis_group = payload.get("redis_consumer_group")
+    if not isinstance(redis_group, dict):
+        return None
+    if redis_group.get("scope") != "consumer_group_wide":
+        return None
+    if redis_group.get("status") not in {"available", "unavailable"}:
+        return None
+    for key in ("worker_probe", "publisher_probe"):
+        probe = payload.get(key)
+        if not isinstance(probe, dict) or probe.get("status") not in _PROBE_STATUSES:
+            return None
     return observed
 
 
@@ -245,6 +285,138 @@ class TrackingEvidenceTool:
                 collected_at=collected_at,
                 error_code=err_code or f"HTTP_{response.status_code}",
                 error_detail=err_detail or "Tracking evidence is temporarily unavailable.",
+                data=None,
+            ),
+            duration_ms,
+        )
+
+    async def fetch_pipeline_health(
+        self,
+        *,
+        ref_id: str,
+        timeout_override: float | None = None,
+    ) -> tuple[EvidenceRecordV2, float]:
+        target = "/api/v1/pipeline/health"
+        url = f"{self._base_url}{target}"
+        started = time.monotonic()
+        effective_timeout = (
+            min(self._timeout, timeout_override) if timeout_override is not None else self._timeout
+        )
+
+        try:
+            async with httpx.AsyncClient(
+                timeout=effective_timeout,
+                follow_redirects=False,
+                transport=self._transport,
+            ) as client:
+                response = await client.get(url, headers={"Accept": "application/json"})
+        except httpx.TimeoutException:
+            now = datetime.now(UTC)
+            duration_ms = round((time.monotonic() - started) * 1000, 2)
+            logger.warning(
+                "pipeline_health_tool_timeout",
+                extra={"ref_id": ref_id, "duration_ms": duration_ms},
+            )
+            return (
+                EvidenceRecordV2(
+                    ref_id=ref_id,
+                    source="pipeline_health_api",
+                    tool_name=PIPELINE_HEALTH_TOOL_NAME,
+                    target=target,
+                    status="unavailable",
+                    http_status=None,
+                    observed_at=now,
+                    collected_at=now,
+                    error_code="UPSTREAM_TIMEOUT",
+                    error_detail="Timed out calling the pipeline health API.",
+                    data=None,
+                ),
+                duration_ms,
+            )
+        except httpx.HTTPError:
+            now = datetime.now(UTC)
+            duration_ms = round((time.monotonic() - started) * 1000, 2)
+            logger.warning(
+                "pipeline_health_tool_unreachable",
+                extra={"ref_id": ref_id, "duration_ms": duration_ms},
+            )
+            return (
+                EvidenceRecordV2(
+                    ref_id=ref_id,
+                    source="pipeline_health_api",
+                    tool_name=PIPELINE_HEALTH_TOOL_NAME,
+                    target=target,
+                    status="unavailable",
+                    http_status=None,
+                    observed_at=now,
+                    collected_at=now,
+                    error_code="UPSTREAM_UNREACHABLE",
+                    error_detail="Could not reach the pipeline health API.",
+                    data=None,
+                ),
+                duration_ms,
+            )
+
+        collected_at = datetime.now(UTC)
+        duration_ms = round((time.monotonic() - started) * 1000, 2)
+
+        if response.status_code == 200:
+            try:
+                payload: Any = response.json()
+            except ValueError:
+                payload = None
+            observed_at = _validate_pipeline_health_payload(payload)
+            if observed_at is None:
+                logger.warning(
+                    "pipeline_health_tool_invalid_response",
+                    extra={"ref_id": ref_id, "http_status": 200},
+                )
+                return (
+                    EvidenceRecordV2(
+                        ref_id=ref_id,
+                        source="pipeline_health_api",
+                        tool_name=PIPELINE_HEALTH_TOOL_NAME,
+                        target=target,
+                        status="unavailable",
+                        http_status=200,
+                        observed_at=collected_at,
+                        collected_at=collected_at,
+                        error_code="INVALID_RESPONSE",
+                        error_detail="Pipeline health response did not match the expected schema.",
+                        data=None,
+                    ),
+                    duration_ms,
+                )
+            return (
+                EvidenceRecordV2(
+                    ref_id=ref_id,
+                    source="pipeline_health_api",
+                    tool_name=PIPELINE_HEALTH_TOOL_NAME,
+                    target=target,
+                    status="available",
+                    http_status=200,
+                    observed_at=observed_at,
+                    collected_at=collected_at,
+                    error_code=None,
+                    error_detail=None,
+                    data=payload,
+                ),
+                duration_ms,
+            )
+
+        err_code, err_detail = _read_sanitized_error(response)
+        return (
+            EvidenceRecordV2(
+                ref_id=ref_id,
+                source="pipeline_health_api",
+                tool_name=PIPELINE_HEALTH_TOOL_NAME,
+                target=target,
+                status="unavailable",
+                http_status=response.status_code,
+                observed_at=collected_at,
+                collected_at=collected_at,
+                error_code=err_code or f"HTTP_{response.status_code}",
+                error_detail=err_detail or "Pipeline health evidence is temporarily unavailable.",
                 data=None,
             ),
             duration_ms,

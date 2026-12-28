@@ -9,6 +9,7 @@ from typing import Any, Protocol
 import httpx
 
 from app.schemas import ALLOWED_TOOL_NAME
+from app.schemas_v2 import PIPELINE_HEALTH_TOOL_NAME
 
 logger = logging.getLogger("causalchain.investigator.llm")
 
@@ -36,6 +37,25 @@ GET_TRACKING_EVIDENCE_TOOL_SPEC: dict[str, Any] = {
 }
 
 
+GET_PIPELINE_HEALTH_TOOL_SPEC: dict[str, Any] = {
+    "type": "function",
+    "function": {
+        "name": PIPELINE_HEALTH_TOOL_NAME,
+        "description": (
+            "Read-only snapshot of pipeline-wide outbox backlog, projection freshness, "
+            "Redis consumer-group and consumer idle metrics, and direct HTTP health/metrics "
+            "probes for the outbox-publisher and tracking-worker services. Takes no arguments, "
+            "never modifies any system, and returns no credentials."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {},
+            "additionalProperties": False,
+        },
+    },
+}
+
+
 class ModelUnavailableError(RuntimeError):
     """Raised when the configured LLM endpoint is missing, unreachable, or returns an error."""
 
@@ -56,10 +76,40 @@ class ToolCallRequest:
 
 
 @dataclass(frozen=True)
+class TokenUsage:
+    prompt_tokens: int | None = None
+    completion_tokens: int | None = None
+    total_tokens: int | None = None
+
+
+@dataclass(frozen=True)
 class LLMResponse:
     content: str | None
     tool_calls: list[ToolCallRequest]
     raw_message: dict[str, Any]
+    usage: TokenUsage | None = None
+
+
+def _parse_optional_token_count(raw: object) -> int | None:
+    if isinstance(raw, bool) or not isinstance(raw, int):
+        return None
+    return raw if raw >= 0 else None
+
+
+def _parse_token_usage(payload: dict[str, Any]) -> TokenUsage | None:
+    raw_usage = payload.get("usage")
+    if not isinstance(raw_usage, dict):
+        return None
+    prompt_tokens = _parse_optional_token_count(raw_usage.get("prompt_tokens"))
+    completion_tokens = _parse_optional_token_count(raw_usage.get("completion_tokens"))
+    total_tokens = _parse_optional_token_count(raw_usage.get("total_tokens"))
+    if prompt_tokens is None and completion_tokens is None and total_tokens is None:
+        return None
+    return TokenUsage(
+        prompt_tokens=prompt_tokens,
+        completion_tokens=completion_tokens,
+        total_tokens=total_tokens,
+    )
 
 
 class LLMClient(Protocol):
@@ -208,4 +258,9 @@ class ChatCompletionsClient:
         if raw_calls:
             assistant_msg["tool_calls"] = raw_calls
 
-        return LLMResponse(content=content, tool_calls=parsed_calls, raw_message=assistant_msg)
+        return LLMResponse(
+            content=content,
+            tool_calls=parsed_calls,
+            raw_message=assistant_msg,
+            usage=_parse_token_usage(payload),
+        )

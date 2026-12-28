@@ -13,6 +13,7 @@ from pydantic import ValidationError
 from app.config import Settings
 from app.evidence_tool import TrackingEvidenceTool
 from app.investigator import TrackingInvestigator
+from app.investigator_v2 import TrackingInvestigatorV2
 from app.llm_client import (
     InvalidModelOutputError,
     InvestigationTimeoutError,
@@ -49,13 +50,23 @@ async def _run(args: argparse.Namespace) -> int:
         cfg.evidence_api_url,
         timeout_seconds=cfg.evidence_timeout_seconds,
     )
-    investigator = TrackingInvestigator(
-        evidence_tool=tool,
-        llm_clients=_build_llm_clients(cfg),
-        max_tool_rounds=cfg.max_tool_rounds,
-        total_timeout_seconds=cfg.total_timeout_seconds,
-        primary_timeout_seconds=cfg.primary_timeout_seconds,
-    )
+    investigator: TrackingInvestigator | TrackingInvestigatorV2
+    if args.schema_version == "2":
+        investigator = TrackingInvestigatorV2(
+            evidence_tool=tool,
+            llm_clients=_build_llm_clients(cfg),
+            max_tool_rounds=max(cfg.max_tool_rounds, 4),
+            total_timeout_seconds=cfg.total_timeout_seconds,
+            primary_timeout_seconds=cfg.primary_timeout_seconds,
+        )
+    else:
+        investigator = TrackingInvestigator(
+            evidence_tool=tool,
+            llm_clients=_build_llm_clients(cfg),
+            max_tool_rounds=cfg.max_tool_rounds,
+            total_timeout_seconds=cfg.total_timeout_seconds,
+            primary_timeout_seconds=cfg.primary_timeout_seconds,
+        )
     try:
         report = await investigator.investigate(req)
     except InvestigationTimeoutError as exc:
@@ -81,6 +92,7 @@ def main() -> None:
     parser.add_argument("--triggered-at", default="")
     parser.add_argument("--last-seen-sequence", type=int, default=None)
     parser.add_argument("--expected-max-age-seconds", type=int, default=None)
+    parser.add_argument("--schema-version", choices=["1", "2"], default="1")
     raise SystemExit(asyncio.run(_run(parser.parse_args())))
 
 
