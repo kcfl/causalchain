@@ -1062,6 +1062,29 @@ async def test_v2_publisher_backlog_blocks_stopped_publisher_and_worker_blame() 
                 domain="outbox_publication",
                 diagnosis_basis="observed_probe_failure",
                 root_cause="outbox-publisher probe timed out with pending outbox rows.",
+                recommendation={
+                    "proposed_remediation": (
+                        "Inspect tracking-worker logs and restart tracking-worker if faulty."
+                    ),
+                    "justification": "Outbox seq 2 is PENDING while publisher probe timed out.",
+                    "evidence_refs": ["ev-1", "ev-2"],
+                    "prerequisites": ["Human approval."],
+                    "ordered_steps": ["Restart tracking-worker."],
+                    "affected_components": ["tracking-worker"],
+                    "impact": "Testing cross-domain mismatch.",
+                    "risks_and_mitigations": [{"risk": "Wrong target", "mitigation": "Verify."}],
+                    "validation_checks": [
+                        {
+                            "check": "GET /api/v1/pipeline/health",
+                            "success_criteria": (
+                                "publisher_probe.status==healthy and pending_count==0."
+                            ),
+                            "read_only": True,
+                        }
+                    ],
+                    "rollback_conditions": ["Errors."],
+                    "rollback_procedure": ["Stop and escalate."],
+                },
             ),
             "recommendation_domain_mismatch",
             1,
@@ -2203,3 +2226,159 @@ async def test_v2_classification_scoped_prompt_and_eligibility_across_cases() ->
     inc_fb = json.loads(llm_inc_rep.seen_messages[1][-1]["content"])
     assert "Do NOT populate recommendation fields" not in inc_fb["instruction"]
     assert inc_fb["recommendation_eligible"] is True
+
+
+async def test_v2_publication_state_contradictions_and_future_validation_criteria() -> None:
+    from app.investigator_v2 import SYSTEM_PROMPT_V2
+    from app.schemas_v2 import EvidenceRecordV2, build_v2_observed_context
+
+    # Prompt example no longer contains the leaked B1/B2 phrase.
+    assert "published seq 2" not in SYSTEM_PROMPT_V2.lower()
+
+    # Dynamic publication_state / publication_fact across PENDING, PUBLISHED, FAILED, and 404.
+    now = datetime(2026, 12, 28, 12, 0, 0, tzinfo=UTC)
+    for ob_status in ("PENDING", "PUBLISHED", "FAILED"):
+        ev = EvidenceRecordV2(
+            ref_id="ev-1",
+            source="tracking_evidence_api",
+            tool_name="get_tracking_evidence",
+            target="/api/v1/tracking/CC-L2-001/evidence",
+            status="available",
+            http_status=200,
+            observed_at=now,
+            collected_at=now,
+            data=_evidence_payload(outbox_status=ob_status),
+        )
+        ctx = build_v2_observed_context([ev])
+        assert ctx["publication_state"] == ob_status
+        assert ob_status in ctx["publication_fact"]
+
+    ev404 = EvidenceRecordV2(
+        ref_id="ev-1",
+        source="tracking_evidence_api",
+        tool_name="get_tracking_evidence",
+        target="/api/v1/tracking/CC-404/evidence",
+        status="not_found",
+        http_status=404,
+        observed_at=now,
+        collected_at=now,
+        error_code="NOT_FOUND",
+        error_detail="Not found.",
+        data=None,
+    )
+    assert build_v2_observed_context([ev404])["publication_state"] is None
+
+    # 1. Exact B1/B2 defect: PENDING outbox with "published seq 2 awaiting projection".
+    tool_pub = _make_tool(
+        httpx.Response(200, json=_evidence_payload(outbox_status="PENDING")),
+        httpx.Response(
+            200,
+            json=_pipeline_payload(
+                worker_status="healthy",
+                worker_error=None,
+                publisher_status="unavailable",
+                publisher_error="timeout",
+                pending_count=2,
+            ),
+        ),
+    )
+    bad_pending = _incident_draft(
+        domain="outbox_publication",
+        diagnosis_basis="observed_probe_failure",
+        root_cause="Publisher probe timed out while seq 2 remains PENDING.",
+        causal_chain=[
+            {
+                "step": 1,
+                "component": "outbox-publisher",
+                "observation": "Event seq 2 is PENDING and publisher_probe timed out.",
+                "evidence_refs": ["ev-1", "ev-2"],
+                "field_paths": [
+                    "ev-1:data.accepted.outbox.status",
+                    "ev-2:data.publisher_probe.status",
+                ],
+            }
+        ],
+        recommendation={
+            "proposed_remediation": "Inspect outbox-publisher logs; restart only if faulty.",
+            "justification": "Probe failure coincides with published seq 2 awaiting projection.",
+            "evidence_refs": ["ev-1", "ev-2"],
+            "prerequisites": ["Human approval."],
+            "ordered_steps": ["Inspect outbox-publisher logs (read-only)."],
+            "affected_components": ["outbox-publisher"],
+            "impact": "Pending rows stay durable in PostgreSQL until published after remediation.",
+            "risks_and_mitigations": [{"risk": "Redis OOM", "mitigation": "Check memory first."}],
+            "validation_checks": [
+                {
+                    "check": "GET /api/v1/pipeline/health",
+                    "success_criteria": (
+                        "publisher_probe.status==healthy, pending_count==0, "
+                        "and outbox.status==PUBLISHED."
+                    ),
+                    "read_only": True,
+                }
+            ],
+            "rollback_conditions": ["Repeated errors."],
+            "rollback_procedure": ["Stop outbox-publisher and escalate."],
+        },
+    )
+    fixed_pending = json.loads(json.dumps(bad_pending))
+    fixed_pending["recommendation"]["justification"] = (
+        "Event seq 2 is not yet published (outbox.status=PENDING) while publisher probe timed out."
+    )
+    llm_pend = _ScriptedLLM([_json_reply(bad_pending), _json_reply(fixed_pending)])
+    rep_pend = await TrackingInvestigatorV2(
+        evidence_tool=tool_pub, llm_clients=[llm_pend]
+    ).investigate(_make_request())
+    assert rep_pend.usage.attempts[0].error_code == "justification_publication_state_mismatch"
+    fb = json.loads(llm_pend.seen_messages[1][-1]["content"])
+    assert fb["publication_state"] == "PENDING"
+    assert "outbox.status=PENDING" in fb["instruction"]
+    assert "validation_checks" in fb["instruction"]
+    # Conditional future PUBLISHED validation check is preserved.
+    assert (
+        "outbox.status==PUBLISHED" in rep_pend.recommendation.validation_checks[0].success_criteria
+    )
+
+    # 2. PUBLISHED outbox claiming THIS event is still PENDING / awaiting publication fails once.
+    tool_wrk = _make_tool(
+        httpx.Response(200, json=_evidence_payload(outbox_status="PUBLISHED")),
+        httpx.Response(200, json=_pipeline_payload(worker_status="unavailable")),
+    )
+    bad_published = _incident_draft()
+    bad_published["recommendation"]["justification"] = (
+        "Event seq 2 is still PENDING and awaiting publication while worker probe failed."
+    )
+    good_published = _incident_draft()
+    good_published["recommendation"]["justification"] = (
+        "Event seq 2 is PUBLISHED, while platform outbox has 2 pending rows for other shipments."
+    )
+    llm_pub = _ScriptedLLM([_json_reply(bad_published), _json_reply(good_published)])
+    rep_pub = await TrackingInvestigatorV2(
+        evidence_tool=tool_wrk, llm_clients=[llm_pub]
+    ).investigate(_make_request())
+    assert rep_pub.usage.attempts[0].error_code == "justification_publication_state_mismatch"
+    fb_pub = json.loads(llm_pub.seen_messages[1][-1]["content"])
+    assert fb_pub["publication_state"] == "PUBLISHED"
+    assert rep_pub.recommendation_status == "proposed"
+
+    # 3. FAILED outbox claiming "published seq 2" is rejected too.
+    tool_fail = _make_tool(
+        httpx.Response(200, json=_evidence_payload(outbox_status="FAILED")),
+        httpx.Response(
+            200,
+            json=_pipeline_payload(
+                worker_status="healthy",
+                worker_error=None,
+                publisher_status="unavailable",
+                publisher_error="timeout",
+                pending_count=0,
+            ),
+        ),
+    )
+    bad_failed = json.loads(json.dumps(bad_pending))
+    llm_fail = _ScriptedLLM([_json_reply(bad_failed), _json_reply(bad_failed)])
+    with pytest.raises(InvalidModelOutputError, match="justification_publication_state_mismatch"):
+        await TrackingInvestigatorV2(evidence_tool=tool_fail, llm_clients=[llm_fail]).investigate(
+            _make_request()
+        )
+    assert len(llm_fail.seen_messages) == 2

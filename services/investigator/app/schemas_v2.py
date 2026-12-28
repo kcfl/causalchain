@@ -56,6 +56,43 @@ _PUB_DRAIN_VALIDATION_RE = re.compile(
     r"backlog\s+(?:clears?|drains?|drops?|zero|0)|oldest_pending_age)\b",
     re.IGNORECASE,
 )
+_CLAIMED_PUBLISHED_RE = re.compile(
+    r"\b(?:(?:is|was|are|were|has\s+been|already|remains?)\s+published"
+    r"|published\s+(?:seq(?:uence)?|event|scan)"
+    r"|publication\s+succeeded"
+    r"|outbox(?:\.status)?\s*(?:==|=|:)\s*['\"]?published['\"]?)\b",
+    re.IGNORECASE,
+)
+_CLAIMED_PENDING_EVENT_RE = re.compile(
+    r"\b(?:(?:seq(?:uence)?\s*\d+|this\s+event|latest\s+(?:accepted\s+)?event|accepted\s+event)"
+    r"\s+(?:is|was|remains?)\s+(?:still\s+)?(?:pending|unpublished|not\s+(?:yet\s+)?published)"
+    r"|awaiting\s+publication"
+    r"|un-?published\s+(?:seq(?:uence)?|event|scan)"
+    r"|outbox(?:\.status)?\s*(?:==|=|:)\s*['\"]?pending['\"]?)\b",
+    re.IGNORECASE,
+)
+_PUB_CONDITIONAL_PREFIX_RE = re.compile(
+    r"\b(?:not|never|no(?:\s+longer)?|before|until|once|after|when|will|would|should|"
+    r"expect\w*|verify|check|confirm|if|whether|can't|cannot|failed\s+to)\b",
+    re.IGNORECASE,
+)
+
+
+def has_contradictory_publication_claim(text: str, outbox_status: str | None) -> bool:
+    """Return True when observed-state prose contradicts the recorded outbox.status."""
+    if not text or outbox_status not in {"PENDING", "FAILED", "PUBLISHED"}:
+        return False
+    pattern = (
+        _CLAIMED_PUBLISHED_RE
+        if outbox_status in {"PENDING", "FAILED"}
+        else (_CLAIMED_PENDING_EVENT_RE)
+    )
+    for match in pattern.finditer(text):
+        prefix = text[max(0, match.start() - 36) : match.start()]
+        if not _PUB_CONDITIONAL_PREFIX_RE.search(prefix):
+            return True
+    return False
+
 
 PIPELINE_HEALTH_TOOL_NAME = "get_pipeline_health"
 ALLOWED_V2_TOOL_NAMES: tuple[str, ...] = (ALLOWED_TOOL_NAME, PIPELINE_HEALTH_TOOL_NAME)
@@ -626,10 +663,39 @@ def build_v2_observed_context(evidence_records: list[EvidenceRecordV2]) -> dict[
         if signals["worker_probe_status"] == "healthy" and "worker_runtime" not in excluded_domains:
             excluded_domains.append("worker_runtime")
 
+    pub_state: str | None = None
+    pub_fact = "Publication state is unknown or unavailable; do not assert published or pending."
+    if (
+        signals["tracking_status"] == "available"
+        and signals["has_accepted"]
+        and not (signals["evidence_conflict"])
+    ):
+        raw_ob = signals["outbox_status"]
+        if raw_ob == "PENDING":
+            pub_state = "PENDING"
+            pub_fact = (
+                "Latest accepted event is NOT yet published (outbox.status=PENDING); "
+                "never describe it as published in observed-state prose."
+            )
+        elif raw_ob == "FAILED":
+            pub_state = "FAILED"
+            pub_fact = (
+                "Latest accepted event publication FAILED (outbox.status=FAILED); "
+                "never describe it as published."
+            )
+        elif raw_ob == "PUBLISHED":
+            pub_state = "PUBLISHED"
+            pub_fact = (
+                "Latest accepted event IS published (outbox.status=PUBLISHED); "
+                "never describe this event as pending/awaiting publication."
+            )
+
     eligibility = classify_v2_evidence_eligibility(signals)
     return {
         "server_derived_context": True,
         "observed_boundary": boundary,
+        "publication_state": pub_state,
+        "publication_fact": pub_fact,
         "allowed_classifications": eligibility["allowed_classifications"],
         "recommendation_eligible": eligibility["recommendation_eligible"],
         "required_null_fields": eligibility["required_null_fields"],
@@ -1163,6 +1229,15 @@ def validate_v2_report_draft(
 
     if draft.detection.classification == "incident" and not draft.diagnosis.causal_chain:
         raise ValueError("incident_requires_causal_chain")
+
+    if signals["tracking_status"] == "available" and not evidence_conflict:
+        observed_texts = [draft.detection.justification]
+        if draft.diagnosis.root_cause:
+            observed_texts.append(draft.diagnosis.root_cause)
+        if draft.recommendation is not None:
+            observed_texts.append(draft.recommendation.justification)
+        if any(has_contradictory_publication_claim(t, outbox_status) for t in observed_texts):
+            raise ValueError("justification_publication_state_mismatch")
 
     # Validate recommendation citations, domain alignment, and human-only safety.
     if draft.recommendation is not None:

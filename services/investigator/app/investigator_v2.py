@@ -109,6 +109,7 @@ _RECOVERABLE_CODES = frozenset(
         "recommendation_must_be_withheld_on_insufficient_evidence",
         "unsupported_root_cause_on_insufficient_evidence",
         "validation_check_domain_mismatch",
+        "justification_publication_state_mismatch",
     }
 )
 
@@ -131,6 +132,14 @@ def _correction_instruction_for(reason: str, observed_context: dict[str, Any]) -
             "Do NOT populate recommendation fields. Set recommendation=null, root_cause=null, "
             "severity='none', and provide a clear non-empty withheld_reason. "
             "Emit ONLY one valid v2 JSON object."
+        )
+    if reason == "justification_publication_state_mismatch":
+        pub_state = observed_context.get("publication_state") or "UNKNOWN"
+        pub_fact = observed_context.get("publication_fact") or ""
+        return (
+            f"Observed-state prose contradicts outbox.status={pub_state}. {pub_fact} "
+            "Keep future post-remediation checks (such as verifying PUBLISHED after recovery) "
+            "inside validation_checks only. Emit ONLY one valid v2 JSON object."
         )
     if reason == "validation_check_domain_mismatch":
         return (
@@ -258,8 +267,10 @@ Rules:
   `withheld_reason` (e.g. `"No active pipeline lag or anomaly observed."`).
 - `incident`: obey `server_derived_context.excluded_incident_domains` (`PENDING` outbox ->
   never `worker_runtime`/`tracking_projection`/`stream_transport`; `PUBLISHED` outbox -> never
-  `outbox_publication`; `worker_probe=healthy` -> never `worker_runtime`). When target probe
-  is `not_configured`, cap `confidence="low"` and set `recommendation=null`.
+  `outbox_publication`; `worker_probe=healthy` -> never `worker_runtime`). Match
+  `server_derived_context.publication_state` strictly — never copy example wording or call a
+  `PENDING`/`FAILED` event published in justifications or `root_cause`. When target probe is
+  `not_configured`, cap `confidence="low"` and set `recommendation=null`.
 - Remediation discipline: never force a blind restart, never propose destructive SQL/Redis or
   auto-execution, and never target a healthy/unconfigured component. When a failed probe
   matches the failing boundary, propose a conditional, reversible, human-approved action
@@ -299,13 +310,13 @@ Illustrative `worker_runtime` example (do NOT copy wording across domains):
 Note: for `outbox_publication`, validate `publisher_probe.status==healthy` and
 `outbox.pending_count==0` (pending-row drainage, not worker lag/stream entries).
 {"detection":{"classification":"incident","failure_domain":"worker_runtime","severity":"high",
-"justification":"Seq 2 is published while projection trails at seq 1 and worker probe failed.",
+"justification":"Accepted event trails in projection while worker probe failed.",
 "evidence_refs":["ev-1","ev-2"]},
 "diagnosis":{"diagnosis_basis":"observed_probe_failure",
 "root_cause":"Worker probe failed across the post-outbox boundary; process exit is unconfirmed.",
 "confidence":"medium","confidence_justification":"HTTP probe failure matches trailing projection.",
 "causal_chain":[{"step":1,"component":"tracking-worker",
-"observation":"Outbox seq 2 is PUBLISHED while worker_probe returned unavailable.",
+"observation":"Outbox state matches post-outbox boundary while worker_probe is unavailable.",
 "evidence_refs":["ev-1","ev-2"],
 "field_paths":["ev-1:data.accepted.outbox.status","ev-2:data.worker_probe.status"]}],
 "evidence_refs":["ev-1","ev-2"],
@@ -315,14 +326,14 @@ Note: for `outbox_publication`, validate `publisher_probe.status==healthy` and
 "evidence_refs":["ev-2"],"required_evidence":"Container runtime status and worker logs."}],
 "missing_evidence":["Container runtime status and worker logs."]},
 "recommendation":{"proposed_remediation":"Inspect logs; with approval, restart if faulty.",
-"justification":"Probe failure coincides with published seq 2 awaiting projection.",
+"justification":"Probe failure coincides with the observed outbox boundary.",
 "evidence_refs":["ev-1","ev-2"],"prerequisites":["Human operator approval."],
 "ordered_steps":["Inspect tracking-worker logs (read-only).",
 "With approval, restart tracking-worker only if confirmed faulty."],
 "affected_components":["tracking-worker"],"impact":"Brief pause as stream entries drain.",
 "risks_and_mitigations":[{"risk":"Crash loop on restart","mitigation":"Inspect logs first."}],
 "validation_checks":[{"check":"GET /api/v1/pipeline/health",
-"success_criteria":"worker_probe.status==healthy and lag drains.","read_only":true}],
+"success_criteria":"worker_probe.status==healthy and projection lag drains.","read_only":true}],
 "rollback_conditions":["Repeated crash or rising failure counts."],
 "rollback_procedure":["Stop restarted worker and escalate; stream entries remain durable."]},
 "withheld_reason":null,"uncertainty_notes":["HTTP probe failure cannot confirm process stoppage."]}
@@ -814,6 +825,7 @@ class TrackingInvestigatorV2:
                             "recommendation_eligible": observed_context.get(
                                 "recommendation_eligible"
                             ),
+                            "publication_state": observed_context.get("publication_state"),
                             "valid_field_paths": observed_context["valid_field_paths"],
                             "excluded_incident_domains": observed_context[
                                 "excluded_incident_domains"
