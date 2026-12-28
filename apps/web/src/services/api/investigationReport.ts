@@ -68,6 +68,74 @@ export interface ModelAttemptRecord {
   duration_ms: number;
 }
 
+export type InvestigationClassification = 'incident' | 'false_alarm' | 'inconclusive';
+
+export type IncidentSeverity = 'low' | 'medium' | 'high' | 'critical' | 'unknown';
+
+export type ConfidenceLevel = 'low' | 'medium' | 'high';
+
+export interface TokenUsage {
+  prompt_tokens: number | null;
+  completion_tokens: number | null;
+  total_tokens: number | null;
+}
+
+export interface ConfidenceAssessment {
+  level: ConfidenceLevel;
+  score: number | null;
+  explanation: string;
+}
+
+export interface TimelineEventV2 {
+  id: string;
+  timestamp: string;
+  component: string;
+  kind: 'observed' | 'hypothesis';
+  summary: string;
+  evidence_refs: string[];
+}
+
+export interface CausalChainStepV2 {
+  id: string;
+  component: string;
+  description: string;
+  status: 'observed' | 'inferred' | 'unknown';
+  evidence_refs: string[];
+}
+
+export interface RemediationActionV2 {
+  id: string;
+  title: string;
+  description: string;
+  target_component: string;
+  read_only_instruction: string | null;
+}
+
+export interface RiskMitigationV2 {
+  risk: string;
+  mitigation: string;
+}
+
+export type RecommendationStatus = 'proposed' | 'withheld' | 'not_needed';
+
+export interface RemediationRecommendationV2 {
+  status: RecommendationStatus;
+  withheld_reason: string | null;
+  proposed_actions: RemediationActionV2[];
+  justification: string;
+  prerequisites: string[];
+  expected_impact: string;
+  affected_components: string[];
+  risks_and_mitigations: RiskMitigationV2[];
+  validation_checklist: string[];
+  success_criteria: string[];
+  rollback_conditions: string[];
+  rollback_procedure: string[];
+  evidence_refs: string[];
+  requires_human_approval: true;
+  executed: false;
+}
+
 export interface ModelMetadata {
   provider: string;
   model: string;
@@ -75,6 +143,7 @@ export interface ModelMetadata {
   attempts?: ModelAttemptRecord[];
   total_deadline_seconds?: number | null;
   elapsed_ms?: number | null;
+  usage?: TokenUsage | null;
 }
 
 export interface EvidenceRecord {
@@ -139,6 +208,27 @@ export interface InvestigationReport {
   safety: SafetyBoundary;
 }
 
+export interface InvestigationReportV2 extends Omit<InvestigationReport, 'schema_version'> {
+  // Provisional Level 2 shape until docs/level2-investigation-contract.md lands on origin.
+  schema_version: '2';
+  classification: InvestigationClassification;
+  severity: IncidentSeverity;
+  failure_domain: string;
+  confidence: ConfidenceAssessment;
+  timeline?: TimelineEventV2[];
+  primary_diagnosis: string | null;
+  causal_chain?: CausalChainStepV2[];
+  recommendation: RemediationRecommendationV2;
+}
+
+export type AnyInvestigationReport = InvestigationReport | InvestigationReportV2;
+
+export function isInvestigationReportV2(
+  report: AnyInvestigationReport,
+): report is InvestigationReportV2 {
+  return report.schema_version === '2';
+}
+
 export type InvestigationErrorKind =
   | 'invalid_input'
   | 'model_unavailable'
@@ -150,7 +240,7 @@ export type InvestigationErrorKind =
   | 'aborted';
 
 export type InvestigationFetchResult =
-  | { ok: true; data: InvestigationReport; completedAt: Date }
+  | { ok: true; data: AnyInvestigationReport; completedAt: Date }
   | {
       ok: false;
       kind: InvestigationErrorKind;
@@ -180,6 +270,11 @@ const VALID_STAGES = new Set<string>([
 ]);
 const VALID_EVIDENCE_STATUSES = new Set<string>(['available', 'not_found', 'unavailable']);
 const VALID_ATTEMPT_STATUSES = new Set<string>(['accepted', 'failed', 'timed_out']);
+const VALID_CLASSIFICATIONS = new Set<string>(['incident', 'false_alarm', 'inconclusive']);
+const VALID_SEVERITIES = new Set<string>(['low', 'medium', 'high', 'critical', 'unknown']);
+const VALID_CONFIDENCE_LEVELS = new Set<string>(['low', 'medium', 'high']);
+const VALID_RECOMMENDATION_STATUSES = new Set<string>(['proposed', 'withheld', 'not_needed']);
+const VALID_CAUSAL_STATUSES = new Set<string>(['observed', 'inferred', 'unknown']);
 const UNSAFE_PATH_SEGMENTS = new Set<string>(['__proto__', 'constructor', 'prototype']);
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -442,10 +537,156 @@ export function formatCitationValue(value: unknown): string {
   }
 }
 
-export function parseInvestigationReport(value: unknown): InvestigationReport | null {
+function isNullableNonNegInt(value: unknown): value is number | null {
+  return value === null || (typeof value === 'number' && Number.isInteger(value) && value >= 0);
+}
+
+function parseTokenUsage(value: unknown): TokenUsage | null {
+  if (!isRecord(value)) return null;
+  const promptTokens = value.prompt_tokens ?? null;
+  const completionTokens = value.completion_tokens ?? null;
+  const totalTokens = value.total_tokens ?? null;
+  if (
+    !isNullableNonNegInt(promptTokens) ||
+    !isNullableNonNegInt(completionTokens) ||
+    !isNullableNonNegInt(totalTokens)
+  ) {
+    return null;
+  }
+  return {
+    prompt_tokens: promptTokens,
+    completion_tokens: completionTokens,
+    total_tokens: totalTokens,
+  };
+}
+
+function parseTimelineEventV2(value: unknown, knownRefs: Set<string>): TimelineEventV2 | null {
+  if (
+    !isRecord(value) ||
+    !isNonEmptyString(value.id) ||
+    !isValidUtcTimestamp(value.timestamp) ||
+    !isNonEmptyString(value.component) ||
+    (value.kind !== 'observed' && value.kind !== 'hypothesis') ||
+    !isNonEmptyString(value.summary) ||
+    !isValidRefList(value.evidence_refs, knownRefs)
+  ) {
+    return null;
+  }
+  return {
+    id: value.id,
+    timestamp: value.timestamp,
+    component: value.component,
+    kind: value.kind,
+    summary: value.summary,
+    evidence_refs: value.evidence_refs,
+  };
+}
+
+function parseCausalChainStepV2(value: unknown, knownRefs: Set<string>): CausalChainStepV2 | null {
+  if (
+    !isRecord(value) ||
+    !isNonEmptyString(value.id) ||
+    !isNonEmptyString(value.component) ||
+    !isNonEmptyString(value.description) ||
+    typeof value.status !== 'string' ||
+    !VALID_CAUSAL_STATUSES.has(value.status) ||
+    !isValidRefList(value.evidence_refs, knownRefs)
+  ) {
+    return null;
+  }
+  return {
+    id: value.id,
+    component: value.component,
+    description: value.description,
+    status: value.status as CausalChainStepV2['status'],
+    evidence_refs: value.evidence_refs,
+  };
+}
+
+function parseRecommendationV2(
+  value: unknown,
+  knownRefs: Set<string>,
+): RemediationRecommendationV2 | null {
   if (!isRecord(value)) return null;
   if (
-    value.schema_version !== '1' ||
+    typeof value.status !== 'string' ||
+    !VALID_RECOMMENDATION_STATUSES.has(value.status) ||
+    !isNullableString(value.withheld_reason ?? null) ||
+    !isNonEmptyString(value.justification) ||
+    !isStringArray(value.prerequisites ?? []) ||
+    typeof value.expected_impact !== 'string' ||
+    !isStringArray(value.affected_components ?? []) ||
+    !isStringArray(value.validation_checklist ?? []) ||
+    !isStringArray(value.success_criteria ?? []) ||
+    !isStringArray(value.rollback_conditions ?? []) ||
+    !isStringArray(value.rollback_procedure ?? []) ||
+    !isValidRefList(value.evidence_refs, knownRefs) ||
+    value.requires_human_approval !== true ||
+    value.executed !== false
+  ) {
+    return null;
+  }
+
+  const rawActions = value.proposed_actions ?? [];
+  if (!Array.isArray(rawActions)) return null;
+  const proposedActions: RemediationActionV2[] = [];
+  for (const item of rawActions) {
+    if (
+      !isRecord(item) ||
+      !isNonEmptyString(item.id) ||
+      !isNonEmptyString(item.title) ||
+      !isNonEmptyString(item.description) ||
+      !isNonEmptyString(item.target_component) ||
+      !isNullableString(item.read_only_instruction ?? null)
+    ) {
+      return null;
+    }
+    proposedActions.push({
+      id: item.id,
+      title: item.title,
+      description: item.description,
+      target_component: item.target_component,
+      read_only_instruction: (item.read_only_instruction ?? null) as string | null,
+    });
+  }
+
+  const rawRisks = value.risks_and_mitigations ?? [];
+  if (!Array.isArray(rawRisks)) return null;
+  const risksAndMitigations: RiskMitigationV2[] = [];
+  for (const item of rawRisks) {
+    if (!isRecord(item) || !isNonEmptyString(item.risk) || !isNonEmptyString(item.mitigation)) {
+      return null;
+    }
+    risksAndMitigations.push({ risk: item.risk, mitigation: item.mitigation });
+  }
+
+  if (value.status === 'proposed' && proposedActions.length === 0) return null;
+  if (value.status === 'withheld' && !isNonEmptyString(value.withheld_reason)) return null;
+
+  return {
+    status: value.status as RecommendationStatus,
+    withheld_reason: (value.withheld_reason ?? null) as string | null,
+    proposed_actions: proposedActions,
+    justification: value.justification,
+    prerequisites: (value.prerequisites ?? []) as string[],
+    expected_impact: value.expected_impact,
+    affected_components: (value.affected_components ?? []) as string[],
+    risks_and_mitigations: risksAndMitigations,
+    validation_checklist: (value.validation_checklist ?? []) as string[],
+    success_criteria: (value.success_criteria ?? []) as string[],
+    rollback_conditions: (value.rollback_conditions ?? []) as string[],
+    rollback_procedure: (value.rollback_procedure ?? []) as string[],
+    evidence_refs: value.evidence_refs,
+    requires_human_approval: true,
+    executed: false,
+  };
+}
+
+export function parseInvestigationReport(value: unknown): AnyInvestigationReport | null {
+  if (!isRecord(value)) return null;
+  const schemaVersion = value.schema_version;
+  if (
+    (schemaVersion !== '1' && schemaVersion !== '2') ||
     !isNonEmptyString(value.investigation_id) ||
     !isValidUtcTimestamp(value.generated_at) ||
     value.mode !== 'model_backed' ||
@@ -521,6 +762,17 @@ export function parseInvestigationReport(value: unknown): InvestigationReport | 
       return null;
     }
     elapsedMs = rawElapsed;
+  }
+
+  let usage: TokenUsage | null | undefined;
+  if (value.model.usage !== undefined) {
+    if (value.model.usage === null) {
+      usage = null;
+    } else {
+      const parsedUsage = parseTokenUsage(value.model.usage);
+      if (!parsedUsage) return null;
+      usage = parsedUsage;
+    }
   }
 
   if (!Array.isArray(value.findings) || value.findings.length === 0) return null;
@@ -604,21 +856,23 @@ export function parseInvestigationReport(value: unknown): InvestigationReport | 
     return null;
   }
 
-  return {
-    schema_version: '1',
+  const baseModel: ModelMetadata = {
+    provider: value.model.provider,
+    model: value.model.model,
+    tool_calls: toolCalls,
+    ...(attempts !== undefined ? { attempts } : {}),
+    ...(totalDeadlineSeconds !== undefined
+      ? { total_deadline_seconds: totalDeadlineSeconds }
+      : {}),
+    ...(elapsedMs !== undefined ? { elapsed_ms: elapsedMs } : {}),
+    ...(usage !== undefined ? { usage } : {}),
+  };
+
+  const baseCommon = {
     investigation_id: value.investigation_id,
     generated_at: value.generated_at,
-    mode: 'model_backed',
-    model: {
-      provider: value.model.provider,
-      model: value.model.model,
-      tool_calls: toolCalls,
-      ...(attempts !== undefined ? { attempts } : {}),
-      ...(totalDeadlineSeconds !== undefined
-        ? { total_deadline_seconds: totalDeadlineSeconds }
-        : {}),
-      ...(elapsedMs !== undefined ? { elapsed_ms: elapsedMs } : {}),
-    },
+    mode: 'model_backed' as const,
+    model: baseModel,
     tracking_id: value.tracking_id,
     alert,
     outcome: value.outcome as InvestigationOutcome,
@@ -631,14 +885,80 @@ export function parseInvestigationReport(value: unknown): InvestigationReport | 
       action: value.next_check.action,
       rationale: value.next_check.rationale,
       evidence_refs: value.next_check.evidence_refs,
-      read_only: true,
+      read_only: true as const,
     },
     safety: {
-      read_only_tools_only: true,
-      database_credentials_exposed_to_model: false,
-      automatic_remediation_performed: false,
+      read_only_tools_only: true as const,
+      database_credentials_exposed_to_model: false as const,
+      automatic_remediation_performed: false as const,
       allowed_tools: value.safety.allowed_tools,
     },
+  };
+
+  if (schemaVersion === '1') {
+    return { schema_version: '1', ...baseCommon };
+  }
+
+  if (
+    typeof value.classification !== 'string' ||
+    !VALID_CLASSIFICATIONS.has(value.classification) ||
+    typeof value.severity !== 'string' ||
+    !VALID_SEVERITIES.has(value.severity) ||
+    !isNonEmptyString(value.failure_domain) ||
+    !isRecord(value.confidence) ||
+    typeof value.confidence.level !== 'string' ||
+    !VALID_CONFIDENCE_LEVELS.has(value.confidence.level) ||
+    !isNonEmptyString(value.confidence.explanation) ||
+    !isNullableString(value.primary_diagnosis ?? null)
+  ) {
+    return null;
+  }
+
+  const rawScore = value.confidence.score ?? null;
+  if (rawScore !== null && (typeof rawScore !== 'number' || !Number.isFinite(rawScore) || rawScore < 0 || rawScore > 1)) {
+    return null;
+  }
+
+  let timeline: TimelineEventV2[] | undefined;
+  if (value.timeline !== undefined) {
+    if (!Array.isArray(value.timeline)) return null;
+    timeline = [];
+    for (const item of value.timeline) {
+      const parsed = parseTimelineEventV2(item, knownRefs);
+      if (!parsed) return null;
+      timeline.push(parsed);
+    }
+  }
+
+  let causalChain: CausalChainStepV2[] | undefined;
+  if (value.causal_chain !== undefined) {
+    if (!Array.isArray(value.causal_chain)) return null;
+    causalChain = [];
+    for (const item of value.causal_chain) {
+      const parsed = parseCausalChainStepV2(item, knownRefs);
+      if (!parsed) return null;
+      causalChain.push(parsed);
+    }
+  }
+
+  const recommendation = parseRecommendationV2(value.recommendation, knownRefs);
+  if (!recommendation) return null;
+
+  return {
+    schema_version: '2',
+    ...baseCommon,
+    classification: value.classification as InvestigationClassification,
+    severity: value.severity as IncidentSeverity,
+    failure_domain: value.failure_domain,
+    confidence: {
+      level: value.confidence.level as ConfidenceLevel,
+      score: rawScore,
+      explanation: value.confidence.explanation,
+    },
+    ...(timeline !== undefined ? { timeline } : {}),
+    primary_diagnosis: (value.primary_diagnosis ?? null) as string | null,
+    ...(causalChain !== undefined ? { causal_chain: causalChain } : {}),
+    recommendation,
   };
 }
 

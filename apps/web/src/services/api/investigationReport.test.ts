@@ -497,4 +497,121 @@ describe('runInvestigation', () => {
     wrongTrackingEvidence.evidence[1]!.data!.tracking_id = 'CC-OTHER-999';
     expect(parseInvestigationReport(wrongTrackingEvidence)).toBeNull();
   });
+
+  it('parses provisional schema_version 2 reports including token usage and enforces safety invariants', () => {
+    const v2Report = {
+      ...makeReportFixture(),
+      schema_version: '2' as const,
+      model: {
+        provider: 'nvidia_nemotron',
+        model: 'nvidia/nemotron-3.5-lightning-30b-a3b',
+        tool_calls: makeReportFixture().model.tool_calls,
+        usage: {
+          prompt_tokens: 0,
+          completion_tokens: 420,
+          total_tokens: null,
+        },
+      },
+      classification: 'incident' as const,
+      severity: 'high' as const,
+      failure_domain: 'tracking-projection',
+      confidence: {
+        level: 'medium' as const,
+        score: 0.72,
+        explanation: 'Outbox published and projection trailing, but worker liveness is absent.',
+      },
+      timeline: [
+        {
+          id: 't-1',
+          timestamp: '2026-12-21T05:40:02Z',
+          component: 'outbox-publisher',
+          kind: 'observed' as const,
+          summary: 'Scan 3 marked PUBLISHED.',
+          evidence_refs: ['ev-1'],
+        },
+        {
+          id: 't-2',
+          timestamp: '2026-12-21T06:00:02Z',
+          component: 'tracking-worker',
+          kind: 'hypothesis' as const,
+          summary: 'Worker may be paused or lagging.',
+          evidence_refs: ['ev-1'],
+        },
+      ],
+      primary_diagnosis: 'Published scan 3 has not yet been projected into tracking.',
+      causal_chain: [
+        {
+          id: 'c-1',
+          component: 'outbox-publisher',
+          description: 'Published scan 3 to Redis stream.',
+          status: 'observed' as const,
+          evidence_refs: ['ev-1'],
+        },
+        {
+          id: 'c-2',
+          component: 'tracking-worker',
+          description: 'Liveness unknown; projection remains at scan 2.',
+          status: 'unknown' as const,
+          evidence_refs: ['ev-1'],
+        },
+      ],
+      recommendation: {
+        status: 'proposed' as const,
+        withheld_reason: null,
+        proposed_actions: [
+          {
+            id: 'act-1',
+            title: 'Inspect tracking-worker logs',
+            description: 'Check consumer group errors before any manual restart.',
+            target_component: 'tracking-worker',
+            read_only_instruction: 'docker compose logs --tail=100 tracking-worker',
+          },
+        ],
+        justification: 'Worker health is unobserved; read-only inspection precedes remediation.',
+        prerequisites: ['Read-only operator access'],
+        expected_impact: 'No service impact during read-only inspection.',
+        affected_components: ['tracking-worker'],
+        risks_and_mitigations: [
+          { risk: 'Premature restart masks root cause', mitigation: 'Capture logs first' },
+        ],
+        validation_checklist: ['Confirm consumer group offset advances'],
+        success_criteria: ['projected_sequence equals accepted_sequence'],
+        rollback_conditions: ['If manual action stalls projection further'],
+        rollback_procedure: ['Stop manual change and restore prior configuration'],
+        evidence_refs: ['ev-1'],
+        requires_human_approval: true as const,
+        executed: false as const,
+      },
+    };
+
+    const parsed = parseInvestigationReport(v2Report);
+    expect(parsed?.schema_version).toBe('2');
+    if (parsed?.schema_version === '2') {
+      expect(parsed.classification).toBe('incident');
+      expect(parsed.model.usage?.prompt_tokens).toBe(0);
+      expect(parsed.model.usage?.total_tokens).toBeNull();
+      expect(parsed.recommendation.requires_human_approval).toBe(true);
+      expect(parsed.recommendation.executed).toBe(false);
+    }
+
+    const executed = structuredClone(v2Report);
+    (executed.recommendation as unknown as { executed: boolean }).executed = true;
+    expect(parseInvestigationReport(executed)).toBeNull();
+
+    const noApproval = structuredClone(v2Report);
+    (noApproval.recommendation as unknown as { requires_human_approval: boolean })
+      .requires_human_approval = false;
+    expect(parseInvestigationReport(noApproval)).toBeNull();
+
+    const withheldNoReason = structuredClone(v2Report);
+    (withheldNoReason.recommendation as { status: string; withheld_reason: string | null }).status =
+      'withheld';
+    (withheldNoReason.recommendation as { status: string; withheld_reason: string | null }).withheld_reason =
+      null;
+    expect(parseInvestigationReport(withheldNoReason)).toBeNull();
+
+    const proposedEmpty = structuredClone(v2Report);
+    proposedEmpty.recommendation.proposed_actions = [];
+    expect(parseInvestigationReport(proposedEmpty)).toBeNull();
+  });
 });

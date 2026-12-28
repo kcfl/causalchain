@@ -8,15 +8,45 @@ import {
   formatOutcomeLabel,
   resolveFieldCitation,
   runInvestigation,
+  type AnyInvestigationReport,
+  type InvestigationClassification,
   type InvestigationFetchResult,
   type InvestigationOutcome,
-  type InvestigationReport,
 } from '../../services/api/investigationReport';
 import {
   buildReviewPackage,
+  downloadApprovalPackageJson,
   downloadReviewPackageMarkdown,
 } from './reviewPackage';
+import {
+  loadLocalReviewDecision,
+  saveLocalReviewDecision,
+  type LocalReviewDecision,
+} from './reviewDecision';
+import {
+  CausalTimelineSection,
+  HumanReviewGate,
+  IncidentSummaryGrid,
+  InvestigationTraceCard,
+  OperatorJourneyRail,
+  RemediationRecommendationSection,
+} from './ApprovalWorkspace';
 import styles from './ConsolePage.module.css';
+
+function getClassificationBadgeClass(
+  classification: InvestigationClassification,
+  stale: boolean,
+): string {
+  if (stale) return styles.statusStale;
+  switch (classification) {
+    case 'false_alarm':
+      return styles.statusHealthy;
+    case 'incident':
+      return styles.statusDegraded;
+    case 'inconclusive':
+      return styles.statusConnecting;
+  }
+}
 
 function getOutcomeBadgeClass(outcome: InvestigationOutcome, stale: boolean): string {
   if (stale) return styles.statusStale;
@@ -62,7 +92,7 @@ export function InvestigationReportSection() {
   const [formError, setFormError] = useState<string | null>(null);
 
   const [isRunning, setIsRunning] = useState(false);
-  const [report, setReport] = useState<InvestigationReport | null>(null);
+  const [report, setReport] = useState<AnyInvestigationReport | null>(null);
   const [errorInfo, setErrorInfo] = useState<Extract<InvestigationFetchResult, { ok: false }> | null>(
     null,
   );
@@ -73,6 +103,7 @@ export function InvestigationReportSection() {
   const [exportStatus, setExportStatus] = useState<{ kind: 'ok' | 'error'; message: string } | null>(
     null,
   );
+  const [decisionMap, setDecisionMap] = useState<Record<string, LocalReviewDecision>>({});
 
   const controllerRef = useRef<AbortController | null>(null);
 
@@ -138,17 +169,35 @@ export function InvestigationReportSection() {
     setFailedTrackingId(validation.value);
   };
 
+  const decisionKey = report ? `${report.tracking_id}::${report.investigation_id}` : null;
+  const activeDecision = useMemo(() => {
+    if (!report || !decisionKey) return null;
+    return (
+      decisionMap[decisionKey] ??
+      loadLocalReviewDecision(report.tracking_id, report.investigation_id)
+    );
+  }, [decisionKey, decisionMap, report]);
+
+  const handleSaveDecision = (next: LocalReviewDecision): boolean => {
+    const key = `${next.trackingId}::${next.investigationId}`;
+    setDecisionMap((prev) => ({ ...prev, [key]: next }));
+    return saveLocalReviewDecision(next);
+  };
+
   const reviewPackageResult = useMemo(() => {
     if (!report) return { pkg: null, error: null as string | null };
     try {
-      return { pkg: buildReviewPackage(report), error: null as string | null };
+      return {
+        pkg: buildReviewPackage(report, activeDecision ?? undefined),
+        error: null as string | null,
+      };
     } catch (err) {
       return {
         pkg: null,
         error: err instanceof Error ? err.message : 'Unable to build review package.',
       };
     }
-  }, [report]);
+  }, [activeDecision, report]);
 
   const reviewPackage = reviewPackageResult.pkg;
   const isStaleReport = errorInfo !== null && report !== null;
@@ -168,6 +217,21 @@ export function InvestigationReportSection() {
       setExportStatus({
         kind: 'error',
         message: 'Could not export the Markdown review package in this browser.',
+      });
+    }
+  };
+
+  const handleExportJson = () => {
+    if (!reviewPackage || !report || isRunning) return;
+    try {
+      const filename = downloadApprovalPackageJson(reviewPackage, report, {
+        isPreviousObservation: isSameShipmentStale,
+      });
+      setExportStatus({ kind: 'ok', message: `Downloaded ${filename}` });
+    } catch {
+      setExportStatus({
+        kind: 'error',
+        message: 'Could not export the JSON approval package in this browser.',
       });
     }
   };
@@ -210,6 +274,14 @@ export function InvestigationReportSection() {
           </span>
         )}
       </div>
+
+      <OperatorJourneyRail
+        hasReport={report !== null}
+        isRunning={isRunning}
+        classification={reviewPackage?.classification ?? null}
+        recommendation={reviewPackage?.recommendation ?? null}
+        decision={activeDecision?.decision ?? null}
+      />
 
       <form className={styles.evidenceForm} onSubmit={handleSubmit} noValidate>
         <div className={styles.reportFormGrid}>
@@ -333,6 +405,8 @@ export function InvestigationReportSection() {
           data-investigation-outcome={report.outcome}
         >
           <div
+            id="stage-alert"
+            tabIndex={-1}
             className={`${styles.findingPanel} ${getOutcomePanelClass(report.outcome, isStaleReport)}`}
           >
             <div className={styles.findingHeader}>
@@ -347,6 +421,18 @@ export function InvestigationReportSection() {
                       ? 'Previous report'
                       : formatOutcomeLabel(report.outcome)}
                 </span>
+                {reviewPackage && (
+                  <span
+                    className={`${styles.statusBadge} ${getClassificationBadgeClass(reviewPackage.classification, isStaleReport)}`}
+                    data-classification-badge={reviewPackage.classification}
+                  >
+                    {reviewPackage.classification === 'false_alarm'
+                      ? 'False alarm'
+                      : reviewPackage.classification === 'inconclusive'
+                        ? 'Inconclusive'
+                        : 'Incident'}
+                  </span>
+                )}
                 <code className={`${styles.trackingIdTag} ${styles.mono}`} translate="no">
                   {report.tracking_id}
                 </code>
@@ -379,6 +465,14 @@ export function InvestigationReportSection() {
                 disabled={isRunning || !reviewPackage}
               >
                 Export Markdown{packageScopeSuffix}
+              </button>
+              <button
+                type="button"
+                className={styles.secondaryButton}
+                onClick={handleExportJson}
+                disabled={isRunning || !reviewPackage}
+              >
+                Export JSON{packageScopeSuffix}
               </button>
               <span className={styles.evidenceHint}>
                 Local export only — zero additional model calls.
@@ -452,6 +546,12 @@ export function InvestigationReportSection() {
               </div>
             )}
           </div>
+
+          {reviewPackage && <IncidentSummaryGrid pkg={reviewPackage} />}
+
+          {reviewPackage && (
+            <CausalTimelineSection pkg={reviewPackage} renderRefButtons={renderRefButtons} />
+          )}
 
           {reviewPackageOpen && reviewPackage && (
             <article
@@ -813,10 +913,50 @@ export function InvestigationReportSection() {
             </article>
           )}
 
-          <div className={styles.evidenceCard} aria-labelledby="report-findings-title">
+          <div
+            id="stage-diagnosis"
+            tabIndex={-1}
+            className={styles.evidenceCard}
+            aria-labelledby="report-findings-title"
+          >
             <h3 id="report-findings-title" className={styles.evidenceCardTitle}>
-              Findings
+              Root Cause Analysis &amp; Findings
             </h3>
+            {reviewPackage && (
+              <div className={styles.diagnosisLead}>
+                <p className={styles.reportStatement}>
+                  <strong>Primary diagnosis:</strong>{' '}
+                  {reviewPackage.primaryDiagnosis ??
+                    (reviewPackage.schemaVersion === '1'
+                      ? 'Not stated separately in schema v1 report — inspect observed findings and alternatives below.'
+                      : 'None confirmed from the collected evidence.')}
+                </p>
+                {reviewPackage.causalChain && reviewPackage.causalChain.length > 0 && (
+                  <ol className={styles.causalChainList} aria-label="Causal chain">
+                    {reviewPackage.causalChain.map((step) => (
+                      <li key={step.id} className={styles.causalChainItem}>
+                        <span
+                          className={
+                            step.status === 'observed'
+                              ? styles.kindObserved
+                              : step.status === 'inferred'
+                                ? styles.kindHypothesis
+                                : styles.modeTag
+                          }
+                        >
+                          {step.status}
+                        </span>
+                        <code className={styles.mono} translate="no">
+                          {step.component}
+                        </code>
+                        <span className={styles.reportSubtext}>{step.description}</span>
+                        {renderRefButtons(step.evidence_refs)}
+                      </li>
+                    ))}
+                  </ol>
+                )}
+              </div>
+            )}
             <ol className={styles.reportList}>
               {report.findings.map((finding) => (
                 <li key={finding.id} className={styles.reportItem}>
@@ -930,6 +1070,32 @@ export function InvestigationReportSection() {
               )}
             </article>
           </div>
+
+          {reviewPackage && (
+            <RemediationRecommendationSection
+              pkg={reviewPackage}
+              renderRefButtons={renderRefButtons}
+            />
+          )}
+
+          {activeDecision && (
+            <HumanReviewGate
+              key={`${report.tracking_id}::${report.investigation_id}`}
+              report={report}
+              decision={activeDecision}
+              disabled={isRunning || isCrossShipmentFailure}
+              scopeNotice={
+                isCrossShipmentFailure
+                  ? `Review controls are locked while showing the previous report for ${report.tracking_id}. The separate request for ${failedTrackingId} failed.`
+                  : isSameShipmentStale
+                    ? `This decision applies only to the previous completed report (${report.investigation_id.slice(0, 12)}) for ${report.tracking_id}.`
+                    : null
+              }
+              onSaveDecision={handleSaveDecision}
+            />
+          )}
+
+          <InvestigationTraceCard report={report} usage={reviewPackage?.provenance.usage} />
 
           <div className={styles.evidenceCard} aria-labelledby="report-evidence-title">
             <h3 id="report-evidence-title" className={styles.evidenceCardTitle}>

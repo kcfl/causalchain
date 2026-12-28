@@ -1,0 +1,116 @@
+// Local-only human review decisions pending backend persistence contract from Laptop B.
+export const REVIEW_DECISION_STORAGE_KEY = 'causalchain.reviewDecisions.v1';
+
+export type ReviewDecisionStatus =
+  | 'pending'
+  | 'approved'
+  | 'rejected'
+  | 'revision_requested';
+
+export interface LocalReviewDecision {
+  decision: ReviewDecisionStatus;
+  comment: string;
+  decidedAt: string | null;
+  persistence: 'local_only';
+  trackingId: string;
+  investigationId: string;
+}
+
+const VALID_DECISIONS = new Set<string>([
+  'pending',
+  'approved',
+  'rejected',
+  'revision_requested',
+]);
+
+export function makeReviewDecisionKey(trackingId: string, investigationId: string): string {
+  return `${trackingId}::${investigationId}`;
+}
+
+export function createPendingReviewDecision(
+  trackingId: string,
+  investigationId: string,
+): LocalReviewDecision {
+  return {
+    decision: 'pending',
+    comment: '',
+    decidedAt: null,
+    persistence: 'local_only',
+    trackingId,
+    investigationId,
+  };
+}
+
+export function formatReviewDecisionLabel(status: ReviewDecisionStatus): string {
+  switch (status) {
+    case 'pending':
+      return 'Pending review';
+    case 'approved':
+      return 'Approved recommendation';
+    case 'rejected':
+      return 'Rejected recommendation';
+    case 'revision_requested':
+      return 'Revision requested';
+  }
+}
+
+export function decisionRequiresComment(status: ReviewDecisionStatus): boolean {
+  return status === 'rejected' || status === 'revision_requested';
+}
+
+function readAllStoredDecisions(): Record<string, LocalReviewDecision> {
+  try {
+    const raw = window.localStorage.getItem(REVIEW_DECISION_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed: unknown = JSON.parse(raw);
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return {};
+    return parsed as Record<string, LocalReviewDecision>;
+  } catch {
+    return {};
+  }
+}
+
+export function loadLocalReviewDecision(
+  trackingId: string,
+  investigationId: string,
+): LocalReviewDecision {
+  const fallback = createPendingReviewDecision(trackingId, investigationId);
+  if (typeof window === 'undefined') return fallback;
+  const entry = readAllStoredDecisions()[makeReviewDecisionKey(trackingId, investigationId)];
+  if (!entry || typeof entry !== 'object') return fallback;
+  if (
+    entry.trackingId !== trackingId ||
+    entry.investigationId !== investigationId ||
+    typeof entry.decision !== 'string' ||
+    !VALID_DECISIONS.has(entry.decision) ||
+    typeof entry.comment !== 'string' ||
+    (entry.decidedAt !== null && typeof entry.decidedAt !== 'string')
+  ) {
+    return fallback;
+  }
+  return {
+    decision: entry.decision as ReviewDecisionStatus,
+    comment: entry.comment,
+    decidedAt: entry.decidedAt,
+    persistence: 'local_only',
+    trackingId,
+    investigationId,
+  };
+}
+
+export function saveLocalReviewDecision(record: LocalReviewDecision): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    const existing = readAllStoredDecisions();
+    const key = makeReviewDecisionKey(record.trackingId, record.investigationId);
+    if (record.decision === 'pending' && record.comment.trim() === '' && record.decidedAt === null) {
+      delete existing[key];
+    } else {
+      existing[key] = { ...record, persistence: 'local_only' };
+    }
+    window.localStorage.setItem(REVIEW_DECISION_STORAGE_KEY, JSON.stringify(existing));
+    return true;
+  } catch {
+    return false;
+  }
+}
