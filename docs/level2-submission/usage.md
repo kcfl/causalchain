@@ -27,3 +27,4 @@ Level 1 retained usage remains separately documented in [`../submission/usage.md
 2. Across multiple turns inside one provider attempt, a field is summed only when **every** turn reported an integer count; otherwise that field is `null`.
 3. Across multiple attempts (e.g., primary failover), `UsageMetadataV2` sets `tokens_reported: true` and computes aggregate totals **only** when **every** attempt (including failed/timed-out attempts) reported integer counts. Otherwise all three totals stay `null` and `tokens_reported` is `false`.
 4. Missing usage is **never** coerced to `0`.
+5. Each counter (`prompt_tokens`, `completion_tokens`, `total_tokens`) is preserved verbatim without enforcing `total_tokens == prompt_tokens + completion_tokens`, because thinking-capable providers (such as Gemini's OpenAI-compatible endpoint) count internal reasoning/thinking tokens inside `total_tokens` while excluding them from `completion_tokens`.

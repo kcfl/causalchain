@@ -13,14 +13,14 @@ Concise walkthrough for judges. Keeps **verified live telemetry** distinct from 
 ## Segment 1 — Architecture & Safety Boundary (30s)
 
 - **Show:** `GET /api/v1/pipeline/health` (`200`), `tracking-worker:9102` and `outbox-publisher:9101` (internal bridge only, no host ports).
-- **Say:** *"CausalChain separates ingestion (`scanner`), authoritative storage (`postgres:17`), relay (`outbox-publisher` → Redis Streams AOF/`noeviction`), projection (`tracking-worker`), read-only evidence (`api` using `api_readonly`), and AI investigation (`investigator` with zero DB/Redis credentials). Level 2 runs a bounded **two-turn** workflow: Turn 1 collects `get_tracking_evidence` (and, for known shipments, `get_pipeline_health` once in the same phase — deduplicated with zero repeated HTTP calls); Turn 2 omits `tools` and `tool_choice` completely so the model emits validated JSON immediately."*
+- **Say:** *"CausalChain separates ingestion (`scanner`), authoritative storage (`postgres:17`), relay (`outbox-publisher` → Redis Streams AOF/`noeviction`), projection (`tracking-worker`), read-only evidence (`api` using `api_readonly`), and AI investigation (`investigator` with zero DB/Redis credentials). Level 2 deterministically pre-collects `get_tracking_evidence` (and, for known shipments, `get_pipeline_health` once per investigation — shared across provider failover) and then runs **one** synthesis LLM call with `tools=[]` (`tools`/`tool_choice` omitted, `response_format: json_object`, `max_tokens: 1600`, and `chat_template_kwargs.enable_thinking: false` on NVIDIA endpoints only)."*
 
 ## Segment 2 — Worker Probe Failure & Recovery (75s)
 
 - **Action:** Stop `tracking-worker`, append event `seq 2` (`PICKED_UP`) through `scanner`, poll until `outbox.status == "PUBLISHED"`, `accepted_sequence == 2`, `projected_sequence == 1`, `redis_consumer_group.lag == 1`, and `worker_probe.status == "unavailable"`.
 - **Call:** `POST /api/v2/investigations` with a **neutral** `STALE_TRACKING` alert (no hint of the stopped worker).
 - **Point out:**
-  - Bounded collection: `ev-1` (`get_tracking_evidence`) + `ev-2` (`get_pipeline_health` collected once in the same phase), then a **no-tools** final JSON turn inside the `60s` deadline.
+  - Deterministic pre-collection: `ev-1` (`get_tracking_evidence`) + `ev-2` (`get_pipeline_health`), then **1** no-tools JSON synthesis call inside the `60s` deadline (no repeated tool calls possible).
   - `diagnosis.diagnosis_basis == "observed_probe_failure"` (not `confirmed_root_cause`).
   - `root_cause` never claims the worker process definitely stopped — a timeout/DNS error cannot prove process exit without container logs.
   - `confidence` stays below `"high"`.
@@ -39,15 +39,15 @@ Concise walkthrough for judges. Keeps **verified live telemetry** distinct from 
 
 - **Action:** Run `POST /api/v2/investigations` for unknown ID `CC-L2-DEMO-UNKNOWN-99` (`GET .../evidence` → `404`).
 - **Point out:**
-  - Fast path: unknown/unavailable shipments **skip** `get_pipeline_health` and transition straight to the no-tools finalization turn (`ev-1` only).
+  - Fast path: unknown/unavailable shipments **skip** `get_pipeline_health` during pre-collection and pass only `ev-1` to the single no-tools synthesis call.
   - `classification == "inconclusive"`, `diagnosis_basis == "inconclusive"`, `severity == "none"`, `confidence == "none"`.
   - `root_cause == null`, **`recommendation == null`**, `approval_package.status == "withheld"`, explicit `withheld_reason`.
-  - Recovered (`caught_up == true`) discipline: backend collects `get_pipeline_health` once before finalizing with `tools=[]` so `caught_up == true` cannot be labeled `false_alarm` when `get_pipeline_health` reports an active platform anomaly.
+  - Recovered (`caught_up == true`) discipline: backend pre-collects `get_pipeline_health` once before the single `tools=[]` synthesis call so `caught_up == true` cannot be labeled `false_alarm` when `get_pipeline_health` reports an active platform anomaly.
 
 ## Segment 5 — Human Approval Boundary & Honest Usage (45s)
 
 - **Show:** Approval package JSON (`human_approval_required: true`, `execution_allowed: false`), `/console` **Human Review Gate** (`local_only` decision, **Approve recommendation locked** when withheld/missing, required comment for reject/revision), and `usage` block (including per-attempt counts when aggregate totals are incomplete).
-- **Say:** *"CausalChain prepares reviewable evidence packages; it never executes remediation. Token counts are reported only when every provider turn and attempt supplies integer counts — otherwise totals stay `null` and `tokens_reported: false`. Local operator decisions are explicitly marked `local_only`."*
+- **Say:** *"CausalChain prepares reviewable evidence packages; it never executes remediation. Token counts are reported verbatim only when every provider attempt supplies integer counts — otherwise totals stay `null` and `tokens_reported: false`. On thinking-capable providers like Gemini, `total_tokens` may exceed `prompt_tokens + completion_tokens` because reasoning tokens are included in `total_tokens`. Local operator decisions are explicitly marked `local_only`."*
 
 ## Segment 6 — Teardown Reminder (10s)
 

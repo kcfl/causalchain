@@ -1492,3 +1492,51 @@ async def test_v2_rejects_empty_alternative_hypotheses_and_allows_empty_causal_c
         assert rep.detection.classification == expected_cls
         assert rep.diagnosis.causal_chain == []
         assert len(rep.diagnosis.alternative_hypotheses) == 1
+
+
+async def test_v2_preserves_total_tokens_exceeding_prompt_plus_completion() -> None:
+    """Thinking-capable providers (e.g., Gemini) may report total_tokens > prompt + completion."""
+
+    def _handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "choices": [{"message": {"role": "assistant", "content": "{}"}}],
+                "usage": {
+                    "prompt_tokens": 900,
+                    "completion_tokens": 500,
+                    "total_tokens": 1850,
+                },
+            },
+        )
+
+    client = ChatCompletionsClient(
+        provider="gemini",
+        base_url="https://generativelanguage.googleapis.com/v1beta/openai",
+        model="gemini-test",
+        transport=httpx.MockTransport(_handler),
+    )
+    resp = await client.complete([{"role": "user", "content": "synthesize"}], [])
+    assert resp.usage == TokenUsage(prompt_tokens=900, completion_tokens=500, total_tokens=1850)
+
+    tool = _make_tool(
+        httpx.Response(200, json=_evidence_payload()),
+        httpx.Response(200, json=_pipeline_payload(worker_status="unavailable")),
+    )
+    llm = _ScriptedLLM(
+        [_json_reply(_incident_draft(), usage=resp.usage)],
+        provider="gemini",
+        model="gemini-test",
+    )
+    report = await TrackingInvestigatorV2(evidence_tool=tool, llm_clients=[llm]).investigate(
+        _make_request()
+    )
+    assert report.usage.tokens_reported is True
+    assert report.usage.prompt_tokens == 900
+    assert report.usage.completion_tokens == 500
+    assert report.usage.total_tokens == 1850
+    assert report.usage.attempts[0].prompt_tokens == 900
+    assert report.usage.attempts[0].completion_tokens == 500
+    assert report.usage.attempts[0].total_tokens == 1850
+    round_tripped = InvestigationReportV2.model_validate(report.model_dump(mode="json"))
+    assert round_tripped.usage.total_tokens == 1850

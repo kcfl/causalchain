@@ -11,6 +11,9 @@ This document strictly distinguishes **mocked unit/fixture tests**, **live Docke
 | `deacb45d9a87541f87a86c281307f8012bc9ac39` | Level 2 contract ([`docs/level2-investigation-contract.md`](./level2-investigation-contract.md)), `services/investigator/app/schemas_v2.py`, and 4 validated illustrative fixtures under `docs/level2-examples/` |
 | `05cd93e` | Read-only `GET /api/v1/pipeline/health` (`services/api/app/pipeline_health.py`, `config.py`, `main.py`, `tests/test_pipeline_health_unit.py`) and internal-only health probe wiring in `compose.yaml` (`PIPELINE_METRICS_HOST: 0.0.0.0`, no new host ports) |
 | `c67e685` | `TrackingInvestigatorV2` (`services/investigator/app/investigator_v2.py`), `get_pipeline_health` tool + untrusted-data isolation, backward-compatible `TokenUsage` parsing in `llm_client.py`, `POST /api/v2/investigations`, CLI `--schema-version 2`, and `tests/test_investigator_v2_unit.py` |
+| `19766ed` | Reliability hardening (`diagnosis_basis`, banned stopped-worker/publisher claims, `not_configured` handling, false-alarm anomaly gate, recommendation domain/safety guardrails) and `docs/level2-submission/` templates |
+| `69b1817` | Bounded no-tools finalization, deduplication, compacted prompt, and sanitized turn/timeout diagnostics (PR #15 5/5 CI passed) |
+| `5bc708a` | Deterministic read-only pre-collection + single `tools=[]` synthesis call, NVIDIA-only `enable_thinking: false`, `response_format: json_object`, `max_tokens=1600`, `min_length=1` prompt audit + validated `inconclusive` example (PR #15 5/5 CI passed) |
 
 All Level 1 endpoints, schemas (`schema_version: "1"`), validation logic, and `docs/submission/` evidence remain preserved without modification.
 
@@ -19,7 +22,7 @@ All Level 1 endpoints, schemas (`schema_version: "1"`), validation logic, and `d
 | Service | Checks | Result |
 | --- | --- | --- |
 | `services/api` | `ruff check .`, `ruff format --check .`, `pytest -m "not integration"` | **Pass** — `52 passed, 4 deselected` (`7` new `test_pipeline_health_unit.py` tests + `45` existing) |
-| `services/investigator` | `ruff check .`, `ruff format --check .`, `pytest -m "not integration"` | **Pass** — `68 passed` (`51` existing Level 1 + `17` Level 2 tests, incl. all 4 illustrative fixtures) |
+| `services/investigator` | `ruff check .`, `ruff format --check .`, `pytest -m "not integration"` | **Pass** — `75 passed` on `5bc708a` (`51` existing Level 1 + `24` Level 2 tests, incl. all 4 illustrative fixtures) |
 | `services/scanner` | `ruff check .`, `pytest -m "not integration"` | **Pass** — `16 passed, 17 deselected` |
 | `services/pipeline` | `ruff check .`, `pytest -m "not integration"` | **Pass** — `8 passed, 11 deselected` |
 | Compose schema | `docker compose config --quiet` | **Pass** — exit `0` |
