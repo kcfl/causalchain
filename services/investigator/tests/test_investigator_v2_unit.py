@@ -2035,3 +2035,171 @@ async def test_v2_validation_check_domain_mismatch_enforces_component_criteria()
             evidence_tool=tool_worker, llm_clients=[llm_worker]
         ).investigate(_make_request())
     assert len(llm_worker.seen_messages) == 2
+
+
+async def test_v2_classification_scoped_prompt_and_eligibility_across_cases() -> None:
+    from app.investigator_v2 import SYSTEM_PROMPT_V2, SYSTEM_PROMPT_V2_WITHHELD
+    from app.schemas_v2 import EvidenceRecordV2, ModelReportDraftV2, validate_v2_report_draft
+
+    # 1. Withheld prompt example itself validates strictly.
+    ex_json = SYSTEM_PROMPT_V2_WITHHELD.split('`confidence="medium"`):', 1)[1].strip()
+    now = datetime(2026, 12, 28, 12, 0, 0, tzinfo=UTC)
+    ev404 = EvidenceRecordV2(
+        ref_id="ev-1",
+        source="tracking_evidence_api",
+        tool_name="get_tracking_evidence",
+        target="/api/v1/tracking/CC-404/evidence",
+        status="not_found",
+        http_status=404,
+        observed_at=now,
+        collected_at=now,
+        error_code="NOT_FOUND",
+        error_detail="Not found.",
+        data=None,
+    )
+    validate_v2_report_draft(ModelReportDraftV2.model_validate(json.loads(ex_json)), [ev404])
+    assert "proposed_remediation" not in SYSTEM_PROMPT_V2_WITHHELD
+
+    # 2. 404 / conflicting -> withheld prompt, allowed=["inconclusive"].
+    llm_404 = _ScriptedLLM([_json_reply(_inconclusive_draft())])
+    await TrackingInvestigatorV2(
+        evidence_tool=_make_tool(httpx.Response(404, json={"error_code": "NOT_FOUND"})),
+        llm_clients=[llm_404],
+    ).investigate(_make_request())
+    assert llm_404.seen_messages[0][0]["content"] == SYSTEM_PROMPT_V2_WITHHELD
+    ctx_404 = json.loads(llm_404.seen_messages[0][3]["content"])
+    assert ctx_404["allowed_classifications"] == ["inconclusive"]
+    assert ctx_404["recommendation_eligible"] is False
+    assert ctx_404["required_null_fields"] == ["root_cause", "recommendation"]
+
+    bad_ev = _evidence_payload()
+    bad_ev["comparison"]["projected_sequence"] = 3
+    bad_ev["comparison"]["accepted_sequence"] = 2
+    llm_conf = _ScriptedLLM([_json_reply(_inconclusive_draft())])
+    await TrackingInvestigatorV2(
+        evidence_tool=_make_tool(httpx.Response(200, json=bad_ev)),
+        llm_clients=[llm_conf],
+    ).investigate(_make_request())
+    assert llm_conf.seen_messages[0][0]["content"] == SYSTEM_PROMPT_V2_WITHHELD
+
+    # 3. Caught up with NO anomaly -> withheld prompt, allowed=["false_alarm", "inconclusive"].
+    tool_fa = _make_tool(
+        httpx.Response(200, json=_evidence_payload(caught_up=True)),
+        httpx.Response(
+            200,
+            json=_pipeline_payload(
+                worker_status="healthy",
+                worker_error=None,
+                total_shipments=5,
+                projected_shipments=5,
+            ),
+        ),
+    )
+    llm_fa = _ScriptedLLM([_json_reply(_false_alarm_draft())])
+    await TrackingInvestigatorV2(evidence_tool=tool_fa, llm_clients=[llm_fa]).investigate(
+        _make_request()
+    )
+    assert llm_fa.seen_messages[0][0]["content"] == SYSTEM_PROMPT_V2_WITHHELD
+    ctx_fa = json.loads(llm_fa.seen_messages[0][4]["content"])
+    assert ctx_fa["allowed_classifications"] == ["false_alarm", "inconclusive"]
+    assert ctx_fa["recommendation_eligible"] is False
+
+    # 4. Caught up WITH active pipeline anomaly -> FULL prompt, distinct case!
+    tool_anom = _make_tool(
+        httpx.Response(200, json=_evidence_payload(caught_up=True)),
+        httpx.Response(
+            200,
+            json=_pipeline_payload(
+                worker_status="healthy",
+                worker_error=None,
+                publisher_status="healthy",
+                publisher_error=None,
+                pending_count=2,
+            ),
+        ),
+    )
+    anom_draft = _incident_draft(
+        domain="outbox_publication",
+        diagnosis_basis="suspected_component_failure",
+        root_cause="Platform outbox backlog of 2 pending rows affects other shipments.",
+        confidence="low",
+        include_recommendation=False,
+    )
+    llm_anom = _ScriptedLLM([_json_reply(anom_draft)])
+    rep_anom = await TrackingInvestigatorV2(
+        evidence_tool=tool_anom, llm_clients=[llm_anom]
+    ).investigate(_make_request())
+    assert rep_anom.detection.classification == "incident"
+    assert llm_anom.seen_messages[0][0]["content"] == SYSTEM_PROMPT_V2
+    ctx_anom = json.loads(llm_anom.seen_messages[0][4]["content"])
+    assert ctx_anom["allowed_classifications"] == ["incident", "inconclusive"]
+    assert ctx_anom["recommendation_eligible"] is True
+    assert ctx_anom["required_null_fields"] == []
+
+    # 5. Healthy worker probe on lagging incident keeps FULL prompt & non-null root_cause allowed.
+    tool_hw = _make_tool(
+        httpx.Response(200, json=_evidence_payload(outbox_status="PUBLISHED")),
+        httpx.Response(200, json=_pipeline_payload(worker_status="healthy", worker_error=None)),
+    )
+    hw_draft = _incident_draft(
+        domain="tracking_projection",
+        diagnosis_basis="suspected_component_failure",
+        root_cause="Projection trails published seq 2 despite healthy worker probe.",
+        confidence="low",
+        include_recommendation=False,
+    )
+    llm_hw = _ScriptedLLM([_json_reply(hw_draft)])
+    rep_hw = await TrackingInvestigatorV2(evidence_tool=tool_hw, llm_clients=[llm_hw]).investigate(
+        _make_request()
+    )
+    assert rep_hw.diagnosis.root_cause is not None
+    assert llm_hw.seen_messages[0][0]["content"] == SYSTEM_PROMPT_V2
+    ctx_hw = json.loads(llm_hw.seen_messages[0][4]["content"])
+    assert ctx_hw["allowed_classifications"] == ["incident"]
+    assert ctx_hw["recommendation_eligible"] is True
+    assert ctx_hw["required_null_fields"] == []
+
+    # 6. C2 replay: invalid_report_schema:recommendation on false_alarm gets withheld-only retry.
+    malformed_fa_rec = _false_alarm_draft()
+    malformed_fa_rec["recommendation"] = {"proposed_remediation": "Restart something."}
+    good_fa = _false_alarm_draft()
+    good_fa["withheld_reason"] = "No active pipeline lag or anomaly observed."
+    llm_c2 = _ScriptedLLM(
+        [
+            _json_reply(
+                malformed_fa_rec,
+                usage=TokenUsage(prompt_tokens=300, completion_tokens=150, total_tokens=450),
+            ),
+            _json_reply(
+                good_fa,
+                usage=TokenUsage(prompt_tokens=320, completion_tokens=120, total_tokens=440),
+            ),
+        ]
+    )
+    rep_c2 = await TrackingInvestigatorV2(evidence_tool=tool_fa, llm_clients=[llm_c2]).investigate(
+        _make_request()
+    )
+    assert rep_c2.detection.classification == "false_alarm"
+    assert rep_c2.recommendation is None
+    assert rep_c2.diagnosis.root_cause is None
+    assert rep_c2.usage.total_tokens == 890
+    c2_fb = json.loads(llm_c2.seen_messages[1][-1]["content"])
+    assert "Do NOT populate recommendation fields" in c2_fb["instruction"]
+    assert c2_fb["recommendation_eligible"] is False
+    assert c2_fb["allowed_classifications"] == ["false_alarm", "inconclusive"]
+
+    # 7. Malformed recommendation on legitimate incident keeps normal schema repair (never null).
+    tool_inc = _make_tool(
+        httpx.Response(200, json=_evidence_payload(outbox_status="PUBLISHED")),
+        httpx.Response(200, json=_pipeline_payload(worker_status="unavailable")),
+    )
+    malformed_inc_rec = _incident_draft()
+    malformed_inc_rec["recommendation"] = {"proposed_remediation": "Inspect worker logs."}
+    llm_inc_rep = _ScriptedLLM([_json_reply(malformed_inc_rec), _json_reply(_incident_draft())])
+    rep_inc = await TrackingInvestigatorV2(
+        evidence_tool=tool_inc, llm_clients=[llm_inc_rep]
+    ).investigate(_make_request())
+    assert rep_inc.recommendation_status == "proposed"
+    inc_fb = json.loads(llm_inc_rep.seen_messages[1][-1]["content"])
+    assert "Do NOT populate recommendation fields" not in inc_fb["instruction"]
+    assert inc_fb["recommendation_eligible"] is True

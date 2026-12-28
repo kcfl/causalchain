@@ -534,6 +534,50 @@ def _path_exists(root: dict[str, Any], path: str) -> bool:
     return True
 
 
+def classify_v2_evidence_eligibility(signals: dict[str, Any]) -> dict[str, Any]:
+    """Single source of truth for classification, recommendation, and prompt eligibility."""
+    incomplete_or_conflicting = (
+        signals["tracking_status"] != "available"
+        or signals["evidence_conflict"]
+        or signals["caught_up"] not in {True, False}
+        or (
+            signals["caught_up"] is not True
+            and (not signals["has_accepted"] or signals["outbox_status"] is None)
+        )
+    )
+    if incomplete_or_conflicting:
+        return {
+            "branch": "incomplete_or_conflicting",
+            "allowed_classifications": ["inconclusive"],
+            "recommendation_eligible": False,
+            "required_null_fields": ["root_cause", "recommendation"],
+            "prompt_profile": "withheld",
+        }
+    if signals["caught_up"] is True:
+        if signals["pipeline_anomaly"]:
+            return {
+                "branch": "caught_up_with_anomaly",
+                "allowed_classifications": ["incident", "inconclusive"],
+                "recommendation_eligible": True,
+                "required_null_fields": [],
+                "prompt_profile": "full",
+            }
+        return {
+            "branch": "caught_up_no_anomaly",
+            "allowed_classifications": ["false_alarm", "inconclusive"],
+            "recommendation_eligible": False,
+            "required_null_fields": ["root_cause", "recommendation"],
+            "prompt_profile": "withheld",
+        }
+    return {
+        "branch": "lagging_incident",
+        "allowed_classifications": ["incident"],
+        "recommendation_eligible": True,
+        "required_null_fields": [],
+        "prompt_profile": "full",
+    }
+
+
 def build_v2_observed_context(evidence_records: list[EvidenceRecordV2]) -> dict[str, Any]:
     """Derive valid citation paths and factual boundary constraints from collected evidence."""
     valid_field_paths: list[str] = []
@@ -582,9 +626,14 @@ def build_v2_observed_context(evidence_records: list[EvidenceRecordV2]) -> dict[
         if signals["worker_probe_status"] == "healthy" and "worker_runtime" not in excluded_domains:
             excluded_domains.append("worker_runtime")
 
+    eligibility = classify_v2_evidence_eligibility(signals)
     return {
         "server_derived_context": True,
         "observed_boundary": boundary,
+        "allowed_classifications": eligibility["allowed_classifications"],
+        "recommendation_eligible": eligibility["recommendation_eligible"],
+        "required_null_fields": eligibility["required_null_fields"],
+        "prompt_profile": eligibility["prompt_profile"],
         "excluded_incident_domains": excluded_domains,
         "observed_signals": {
             "accepted_sequence": signals["accepted_sequence"],
@@ -933,7 +982,6 @@ def validate_v2_report_draft(
             notes.append(text)
 
     signals = derive_v2_signals(evidence_records)
-    tracking_status = signals["tracking_status"]
     caught_up = signals["caught_up"]
     outbox_status = signals["outbox_status"]
     worker_probe_status = signals["worker_probe_status"]
@@ -966,14 +1014,10 @@ def validate_v2_report_draft(
     ):
         raise ValueError("invalid_diagnosis_basis_no_probe_failure")
 
-    # Evidence-backed classification enforcement.
-    incomplete_or_conflicting = (
-        tracking_status != "available"
-        or evidence_conflict
-        or caught_up not in {True, False}
-        or (caught_up is not True and (not signals["has_accepted"] or outbox_status is None))
-    )
-    if incomplete_or_conflicting:
+    # Evidence-backed classification enforcement (reuses shared eligibility logic).
+    eligibility = classify_v2_evidence_eligibility(signals)
+    branch = eligibility["branch"]
+    if branch == "incomplete_or_conflicting":
         if draft.detection.classification != "inconclusive":
             raise ValueError("classification_mismatch_expected_inconclusive")
         if draft.diagnosis.diagnosis_basis != "inconclusive":
@@ -991,55 +1035,54 @@ def validate_v2_report_draft(
                 "Evidence records contain conflicting sequence or catch-up fields; "
                 "diagnosis and remediation are withheld until consistent snapshots are collected."
             )
-    elif caught_up is True:
-        if pipeline_anomaly:
-            # Matching sequences for one tracking ID cannot dismiss an active pipeline anomaly.
-            if draft.detection.classification == "false_alarm":
-                raise ValueError("false_alarm_blocked_by_pipeline_anomaly")
-            if draft.diagnosis.confidence == "high":
-                raise ValueError("overconfident_diagnosis_without_direct_root_cause_evidence")
-            if draft.detection.classification == "inconclusive":
-                if draft.diagnosis.root_cause is not None:
-                    raise ValueError("unsupported_root_cause_on_insufficient_evidence")
-                if draft.recommendation is not None:
-                    raise ValueError("recommendation_must_be_withheld_on_insufficient_evidence")
-                if draft.detection.severity != "none":
-                    raise ValueError("severity_must_be_none_when_inconclusive")
-                if draft.diagnosis.confidence != "none":
-                    raise ValueError("confidence_must_be_none_when_inconclusive")
-            elif draft.detection.classification == "incident":
-                if draft.detection.severity == "none" or draft.detection.failure_domain == "none":
-                    raise ValueError("incident_requires_domain_and_severity")
-            _append_note(
-                "This shipment's accepted and projected sequences match, but pipeline-wide "
-                "health shows an active anomaly or backlog affecting the broader platform."
-            )
-        else:
-            if draft.detection.classification not in {"false_alarm", "inconclusive"}:
-                raise ValueError("classification_mismatch_expected_false_alarm")
-            if draft.detection.classification == "false_alarm":
-                if draft.detection.failure_domain != "none":
-                    raise ValueError("failure_domain_must_be_none_on_false_alarm")
-                if draft.detection.severity != "none":
-                    raise ValueError("severity_must_be_none_on_false_alarm")
-                if draft.diagnosis.diagnosis_basis != "no_pipeline_lag_observed":
-                    raise ValueError("diagnosis_basis_mismatch_expected_no_lag")
-                if draft.diagnosis.confidence == "high":
-                    raise ValueError("overconfident_false_alarm_without_source_logs")
-            else:
-                if draft.detection.severity != "none":
-                    raise ValueError("severity_must_be_none_when_inconclusive")
-                if draft.diagnosis.confidence != "none":
-                    raise ValueError("confidence_must_be_none_when_inconclusive")
+    elif branch == "caught_up_with_anomaly":
+        # Matching sequences for one tracking ID cannot dismiss an active pipeline anomaly.
+        if draft.detection.classification == "false_alarm":
+            raise ValueError("false_alarm_blocked_by_pipeline_anomaly")
+        if draft.diagnosis.confidence == "high":
+            raise ValueError("overconfident_diagnosis_without_direct_root_cause_evidence")
+        if draft.detection.classification == "inconclusive":
             if draft.diagnosis.root_cause is not None:
-                raise ValueError("unsupported_root_cause_on_false_alarm")
+                raise ValueError("unsupported_root_cause_on_insufficient_evidence")
             if draft.recommendation is not None:
-                raise ValueError("recommendation_must_be_withheld_on_false_alarm")
-            _append_note(
-                "Matching sequences establish projection catch-up for this tracking ID only; "
-                "upstream scanner outages or alert-threshold issues are not ruled out."
-            )
-    elif caught_up is False:
+                raise ValueError("recommendation_must_be_withheld_on_insufficient_evidence")
+            if draft.detection.severity != "none":
+                raise ValueError("severity_must_be_none_when_inconclusive")
+            if draft.diagnosis.confidence != "none":
+                raise ValueError("confidence_must_be_none_when_inconclusive")
+        elif draft.detection.classification == "incident":
+            if draft.detection.severity == "none" or draft.detection.failure_domain == "none":
+                raise ValueError("incident_requires_domain_and_severity")
+        _append_note(
+            "This shipment's accepted and projected sequences match, but pipeline-wide "
+            "health shows an active anomaly or backlog affecting the broader platform."
+        )
+    elif branch == "caught_up_no_anomaly":
+        if draft.detection.classification not in {"false_alarm", "inconclusive"}:
+            raise ValueError("classification_mismatch_expected_false_alarm")
+        if draft.detection.classification == "false_alarm":
+            if draft.detection.failure_domain != "none":
+                raise ValueError("failure_domain_must_be_none_on_false_alarm")
+            if draft.detection.severity != "none":
+                raise ValueError("severity_must_be_none_on_false_alarm")
+            if draft.diagnosis.diagnosis_basis != "no_pipeline_lag_observed":
+                raise ValueError("diagnosis_basis_mismatch_expected_no_lag")
+            if draft.diagnosis.confidence == "high":
+                raise ValueError("overconfident_false_alarm_without_source_logs")
+        else:
+            if draft.detection.severity != "none":
+                raise ValueError("severity_must_be_none_when_inconclusive")
+            if draft.diagnosis.confidence != "none":
+                raise ValueError("confidence_must_be_none_when_inconclusive")
+        if draft.diagnosis.root_cause is not None:
+            raise ValueError("unsupported_root_cause_on_false_alarm")
+        if draft.recommendation is not None:
+            raise ValueError("recommendation_must_be_withheld_on_false_alarm")
+        _append_note(
+            "Matching sequences establish projection catch-up for this tracking ID only; "
+            "upstream scanner outages or alert-threshold issues are not ruled out."
+        )
+    elif branch == "lagging_incident":
         if draft.detection.classification != "incident":
             raise ValueError("classification_mismatch_expected_incident")
         if draft.detection.severity == "none":
