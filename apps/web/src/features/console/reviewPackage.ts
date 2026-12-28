@@ -3,21 +3,25 @@ import {
   formatCitationValue,
   formatOutcomeLabel,
   isInvestigationReportV2,
+  isPipelineHealthRecord,
   resolveFieldCitation,
   type AlternativeExplanation,
+  type AnyEvidenceRecord,
   type AnyInvestigationReport,
-  type CausalChainStepV2,
-  type ConfidenceAssessment,
-  type EvidenceRecord,
-  type IncidentSeverity,
-  type InvestigationClassification,
+  type ApprovalPackageV2,
+  type CausalStepV2,
+  type ConfidenceLevel,
+  type DetectionClassification,
   type ModelAttemptRecord,
+  type ModelAttemptRecordV2,
   type NextHumanCheck,
+  type RecommendationStatus,
   type RemediationRecommendationV2,
   type SafetyBoundary,
+  type SeverityLevel,
   type StaleTrackingAlert,
-  type TokenUsage,
   type ToolCallRecord,
+  type ToolCallRecordV2,
 } from '../../services/api/investigationReport';
 import {
   createPendingReviewDecision,
@@ -55,14 +59,21 @@ export interface ReviewPackageTimelineEntry {
   evidenceRefs: string[];
 }
 
+export interface ReviewPackageUsage {
+  promptTokens: number | null;
+  completionTokens: number | null;
+  totalTokens: number | null;
+  tokensReported: boolean;
+}
+
 export interface ReviewPackageProvenance {
   provider: string;
   model: string;
-  toolCalls: ToolCallRecord[];
-  attempts?: ModelAttemptRecord[];
+  toolCalls: (ToolCallRecord | ToolCallRecordV2)[];
+  attempts?: (ModelAttemptRecord | ModelAttemptRecordV2)[];
   totalDeadlineSeconds?: number | null;
   elapsedMs?: number | null;
-  usage?: TokenUsage | null;
+  usage?: ReviewPackageUsage | null;
 }
 
 export interface ReviewPackage {
@@ -73,29 +84,35 @@ export interface ReviewPackage {
   shipmentId: string | null;
   investigationId: string;
   outcomeLabel: string;
-  lastObservedStage: string;
-  classification: InvestigationClassification;
+  lastObservedStage: string | null;
+  classification: DetectionClassification;
   classificationSource: 'v2_report' | 'derived_from_v1_outcome';
-  severity: IncidentSeverity | null;
+  severity: SeverityLevel | null;
   failureDomain: string | null;
-  confidence: ConfidenceAssessment | null;
+  detectionJustification: string | null;
+  confidence: ConfidenceLevel | null;
+  confidenceJustification: string | null;
   primaryDiagnosis: string | null;
-  causalChain: CausalChainStepV2[] | null;
+  causalChain: CausalStepV2[] | null;
+  missingEvidence: string[];
   timeline: ReviewPackageTimelineEntry[];
+  recommendationStatus: RecommendationStatus | null;
+  withheldReason: string | null;
   recommendation: RemediationRecommendationV2 | null;
+  approvalPackage: ApprovalPackageV2 | null;
   alert: StaleTrackingAlert;
   provenance: ReviewPackageProvenance;
   generatedAt: string;
   observationTimes: ReviewPackageObservationTime[];
   findings: ReviewPackageFinding[];
-  citedEvidence: EvidenceRecord[];
+  citedEvidence: AnyEvidenceRecord[];
   uncitedEvidenceCount: number;
   unresolvedExplanations: AlternativeExplanation[];
   uncertaintyNotes: string[];
-  nextReadOnlyCheck: NextHumanCheck;
+  nextReadOnlyCheck: NextHumanCheck | null;
   remediationProposalNote: string;
   reviewDecision: LocalReviewDecision;
-  safety: SafetyBoundary;
+  safety: SafetyBoundary & { untrusted_evidence_isolated?: true };
 }
 
 export const NO_REMEDIATION_PROPOSAL_NOTE =
@@ -134,7 +151,8 @@ export function buildApprovalPackageJsonFilename(report: AnyInvestigationReport)
   return `causalchain-approval-${tracking}-${invShort}.json`;
 }
 
-function deriveClassificationFromV1(report: AnyInvestigationReport): InvestigationClassification {
+function deriveClassificationFromV1(report: AnyInvestigationReport): DetectionClassification {
+  if (isInvestigationReportV2(report)) return report.detection.classification;
   switch (report.outcome) {
     case 'caught_up':
       return 'false_alarm';
@@ -147,7 +165,7 @@ function deriveClassificationFromV1(report: AnyInvestigationReport): Investigati
   }
 }
 
-export function formatClassificationLabel(classification: InvestigationClassification): string {
+export function formatClassificationLabel(classification: DetectionClassification): string {
   switch (classification) {
     case 'incident':
       return 'Incident';
@@ -158,33 +176,44 @@ export function formatClassificationLabel(classification: InvestigationClassific
   }
 }
 
-export function formatSeverityLabel(severity: IncidentSeverity | null): string {
+export function formatSeverityLabel(severity: SeverityLevel | null): string {
   if (!severity) return 'Unavailable';
   switch (severity) {
-    case 'low':
-      return 'Low';
-    case 'medium':
-      return 'Medium';
-    case 'high':
-      return 'High';
     case 'critical':
       return 'Critical';
-    case 'unknown':
-      return 'Unknown';
+    case 'high':
+      return 'High';
+    case 'medium':
+      return 'Medium';
+    case 'low':
+      return 'Low';
+    case 'none':
+      return 'None';
   }
 }
 
 function deriveTimeline(report: AnyInvestigationReport): ReviewPackageTimelineEntry[] {
-  if (isInvestigationReportV2(report) && report.timeline && report.timeline.length > 0) {
-    const entries: ReviewPackageTimelineEntry[] = report.timeline.map((item) => ({
-      id: item.id,
+  if (isInvestigationReportV2(report)) {
+    const entries: ReviewPackageTimelineEntry[] = report.timeline.map((item, idx) => ({
+      id: `tl-${idx + 1}`,
       timestamp: item.timestamp,
       component: item.component,
-      kind: item.kind,
-      summary: item.summary,
+      kind: 'observed',
+      summary: item.event,
       evidenceRefs: item.evidence_refs,
     }));
-    return entries.sort((a, b) => Date.parse(a.timestamp!) - Date.parse(b.timestamp!));
+    entries.sort((a, b) => Date.parse(a.timestamp!) - Date.parse(b.timestamp!));
+    const hypotheses: ReviewPackageTimelineEntry[] = report.diagnosis.alternative_hypotheses.map(
+      (alt) => ({
+        id: `tl-hyp-${alt.id}`,
+        timestamp: null,
+        component: 'unconfirmed',
+        kind: 'hypothesis',
+        summary: `${alt.id}: ${alt.explanation}`,
+        evidenceRefs: alt.evidence_refs,
+      }),
+    );
+    return [...entries, ...hypotheses];
   }
 
   const observed: ReviewPackageTimelineEntry[] = [
@@ -271,7 +300,7 @@ export function buildReviewPackage(
 ): ReviewPackage {
   let shipmentId: string | null = null;
   for (const rec of report.evidence) {
-    if (rec.data === null) continue;
+    if (isPipelineHealthRecord(rec) || rec.data === null) continue;
     if (rec.data.tracking_id !== report.tracking_id) {
       throw new Error(
         `Refusing to build review package: evidence ${rec.ref_id} belongs to ${rec.data.tracking_id}, not ${report.tracking_id}.`,
@@ -296,6 +325,7 @@ export function buildReviewPackage(
     );
   }
 
+  const isV2 = isInvestigationReportV2(report);
   const citedRefSet = new Set<string>();
   const findings: ReviewPackageFinding[] = report.findings.map((finding) => {
     for (const ref of finding.evidence_refs) citedRefSet.add(ref);
@@ -319,40 +349,59 @@ export function buildReviewPackage(
     };
   });
 
-  for (const alt of report.alternative_explanations) {
+  const alternatives = isV2
+    ? report.diagnosis.alternative_hypotheses
+    : report.alternative_explanations;
+  for (const alt of alternatives) {
     for (const ref of alt.evidence_refs) citedRefSet.add(ref);
   }
-  for (const ref of report.next_check.evidence_refs) {
-    citedRefSet.add(ref);
-  }
-  if (isInvestigationReportV2(report)) {
-    for (const ref of report.recommendation.evidence_refs) {
-      citedRefSet.add(ref);
+
+  if (isV2) {
+    for (const ref of report.detection.evidence_refs) citedRefSet.add(ref);
+    for (const ref of report.diagnosis.evidence_refs) citedRefSet.add(ref);
+    for (const step of report.diagnosis.causal_chain) {
+      for (const ref of step.evidence_refs) citedRefSet.add(ref);
     }
+    if (report.recommendation) {
+      for (const ref of report.recommendation.evidence_refs) citedRefSet.add(ref);
+    }
+  } else {
+    for (const ref of report.next_check.evidence_refs) citedRefSet.add(ref);
   }
 
   const citedEvidence = report.evidence.filter((rec) => citedRefSet.has(rec.ref_id));
   const uncitedEvidenceCount = report.evidence.length - citedEvidence.length;
 
-  const provenance: ReviewPackageProvenance = {
-    provider: report.model.provider,
-    model: report.model.model,
-    toolCalls: report.model.tool_calls,
-    ...(report.model.attempts !== undefined ? { attempts: report.model.attempts } : {}),
-    ...(report.model.total_deadline_seconds !== undefined
-      ? { totalDeadlineSeconds: report.model.total_deadline_seconds }
-      : {}),
-    ...(report.model.elapsed_ms !== undefined ? { elapsedMs: report.model.elapsed_ms } : {}),
-    ...(report.model.usage !== undefined ? { usage: report.model.usage } : {}),
-  };
+  const provenance: ReviewPackageProvenance = isV2
+    ? {
+        provider: report.usage.provider,
+        model: report.usage.model,
+        toolCalls: report.usage.tool_calls,
+        attempts: report.usage.attempts,
+        totalDeadlineSeconds: report.usage.total_deadline_seconds,
+        elapsedMs: report.usage.elapsed_ms,
+        usage: {
+          promptTokens: report.usage.prompt_tokens,
+          completionTokens: report.usage.completion_tokens,
+          totalTokens: report.usage.total_tokens,
+          tokensReported: report.usage.tokens_reported,
+        },
+      }
+    : {
+        provider: report.model.provider,
+        model: report.model.model,
+        toolCalls: report.model.tool_calls,
+        ...(report.model.attempts !== undefined ? { attempts: report.model.attempts } : {}),
+        ...(report.model.total_deadline_seconds !== undefined
+          ? { totalDeadlineSeconds: report.model.total_deadline_seconds }
+          : {}),
+        ...(report.model.elapsed_ms !== undefined ? { elapsedMs: report.model.elapsed_ms } : {}),
+      };
 
-  const isV2 = isInvestigationReportV2(report);
   const remediationProposalNote = isV2
-    ? report.recommendation.status === 'proposed'
-      ? 'Proposed actions require explicit human review outside CausalChain. Nothing has been executed.'
-      : report.recommendation.status === 'withheld'
-        ? `Recommendation withheld: ${report.recommendation.withheld_reason ?? 'Insufficient verified evidence.'}`
-        : 'No remediation needed based on the collected evidence.'
+    ? report.recommendation_status === 'proposed'
+      ? 'Proposed remediation requires explicit human approval outside CausalChain. execution_allowed=false.'
+      : `Recommendation withheld: ${report.withheld_reason ?? 'Insufficient verified evidence to propose remediation safely.'}`
     : NO_REMEDIATION_PROPOSAL_NOTE;
 
   return {
@@ -362,17 +411,25 @@ export function buildReviewPackage(
     trackingId: report.tracking_id,
     shipmentId,
     investigationId: report.investigation_id,
-    outcomeLabel: formatOutcomeLabel(report.outcome),
-    lastObservedStage: report.last_observed_stage,
-    classification: isV2 ? report.classification : deriveClassificationFromV1(report),
+    outcomeLabel: isV2
+      ? `${formatClassificationLabel(report.detection.classification)} (${report.detection.failure_domain})`
+      : formatOutcomeLabel(report.outcome),
+    lastObservedStage: isV2 ? null : report.last_observed_stage,
+    classification: isV2 ? report.detection.classification : deriveClassificationFromV1(report),
     classificationSource: isV2 ? 'v2_report' : 'derived_from_v1_outcome',
-    severity: isV2 ? report.severity : null,
-    failureDomain: isV2 ? report.failure_domain : null,
-    confidence: isV2 ? report.confidence : null,
-    primaryDiagnosis: isV2 ? report.primary_diagnosis : null,
-    causalChain: isV2 ? (report.causal_chain ?? null) : null,
+    severity: isV2 ? report.detection.severity : null,
+    failureDomain: isV2 ? report.detection.failure_domain : null,
+    detectionJustification: isV2 ? report.detection.justification : null,
+    confidence: isV2 ? report.diagnosis.confidence : null,
+    confidenceJustification: isV2 ? report.diagnosis.confidence_justification : null,
+    primaryDiagnosis: isV2 ? report.diagnosis.root_cause : null,
+    causalChain: isV2 ? report.diagnosis.causal_chain : null,
+    missingEvidence: isV2 ? report.diagnosis.missing_evidence : [],
     timeline: deriveTimeline(report),
+    recommendationStatus: isV2 ? report.recommendation_status : null,
+    withheldReason: isV2 ? report.withheld_reason : null,
     recommendation: isV2 ? report.recommendation : null,
+    approvalPackage: isV2 ? report.approval_package : null,
     alert: report.alert,
     provenance,
     generatedAt: report.generated_at,
@@ -384,9 +441,9 @@ export function buildReviewPackage(
     findings,
     citedEvidence,
     uncitedEvidenceCount,
-    unresolvedExplanations: report.alternative_explanations,
+    unresolvedExplanations: alternatives,
     uncertaintyNotes: report.uncertainty_notes,
-    nextReadOnlyCheck: report.next_check,
+    nextReadOnlyCheck: isV2 ? null : report.next_check,
     remediationProposalNote,
     reviewDecision:
       reviewDecision ?? createPendingReviewDecision(report.tracking_id, report.investigation_id),
@@ -410,7 +467,7 @@ function formatTokenCount(value: number | null | undefined): string {
   return typeof value === 'number' ? String(value) : 'Unavailable';
 }
 
-function formatEvidenceLines(rec: EvidenceRecord): string[] {
+function formatEvidenceLines(rec: AnyEvidenceRecord): string[] {
   const lines = [
     `- **${singleLine(rec.ref_id)}** — status: ${inlineCode(rec.status)}${
       rec.http_status !== null ? ` (HTTP ${rec.http_status})` : ''
@@ -424,6 +481,20 @@ function formatEvidenceLines(rec: EvidenceRecord): string[] {
     );
   } else if (rec.error_detail) {
     lines.push(`  - Detail: ${singleLine(rec.error_detail)}`);
+  }
+
+  if (isPipelineHealthRecord(rec)) {
+    const d = rec.data;
+    if (d) {
+      lines.push(
+        `  - Outbox: pending_count=${d.outbox.pending_count}, oldest_pending_age_seconds=${d.outbox.oldest_pending_age_seconds ?? 'null'}, failed_count=${d.outbox.failed_count}`,
+        `  - Projections: total_shipments=${d.projections.total_shipments}, projected_shipments=${d.projections.projected_shipments}, latest_projected_at=${d.projections.latest_projected_at ?? 'null'}`,
+        `  - Worker probe: status=${d.worker_probe.status}, http_status=${d.worker_probe.http_status ?? 'null'}, error=${d.worker_probe.error ?? 'null'}`,
+        `  - Publisher probe: status=${d.publisher_probe.status}, http_status=${d.publisher_probe.http_status ?? 'null'}, error=${d.publisher_probe.error ?? 'null'}`,
+        `  - Redis consumer group (${inlineCode(d.redis_consumer_group.scope)}): status=${d.redis_consumer_group.status}, pending_entries=${d.redis_consumer_group.pending_entries ?? 'null'}, lag=${d.redis_consumer_group.lag ?? 'null'}, consumers=${d.redis_consumer_group.consumers ?? 'null'}${d.redis_consumer_group.error ? `, error=${d.redis_consumer_group.error}` : ''}`,
+      );
+    }
+    return lines;
   }
 
   const d = rec.data;
@@ -483,13 +554,20 @@ export function formatReviewPackageMarkdown(
     `- **Failure domain:** ${pkg.failureDomain ? singleLine(pkg.failureDomain) : 'Unavailable'}`,
     `- **Confidence:** ${
       pkg.confidence
-        ? `${pkg.confidence.level}${
-            pkg.confidence.score !== null ? ` (${pkg.confidence.score})` : ''
-          } — ${singleLine(pkg.confidence.explanation)}`
+        ? `${pkg.confidence}${
+            pkg.confidenceJustification ? ` — ${singleLine(pkg.confidenceJustification)}` : ''
+          }`
         : 'Unavailable'
     }`,
     `- **Outcome:** ${singleLine(pkg.outcomeLabel)}`,
-    `- **Last observed stage:** ${inlineCode(pkg.lastObservedStage)}`,
+    ...(pkg.lastObservedStage
+      ? [`- **Last observed stage:** ${inlineCode(pkg.lastObservedStage)}`]
+      : []),
+    ...(pkg.approvalPackage
+      ? [
+          `- **Approval package ID:** ${inlineCode(pkg.approvalPackage.package_id)} (${inlineCode(pkg.approvalPackage.status)}, execution_allowed=${inlineCode('false')})`,
+        ]
+      : []),
     '',
     '## Observation Times (UTC)',
     '',
@@ -505,7 +583,10 @@ export function formatReviewPackageMarkdown(
 
   lines.push('', '## Findings', '');
   if (pkg.primaryDiagnosis) {
-    lines.push(`- **Primary diagnosis:** ${singleLine(pkg.primaryDiagnosis)}`, '');
+    lines.push(`- **Root cause:** ${singleLine(pkg.primaryDiagnosis)}`, '');
+  }
+  if (pkg.detectionJustification) {
+    lines.push(`- **Detection rationale:** ${singleLine(pkg.detectionJustification)}`, '');
   }
   for (const finding of pkg.findings) {
     const label = finding.certainty === 'observed' ? 'Observed' : 'Uncertain';
@@ -540,6 +621,12 @@ export function formatReviewPackageMarkdown(
       `  - Required evidence: ${singleLine(alt.required_evidence)}`,
     );
   }
+  if (pkg.missingEvidence.length > 0) {
+    lines.push('', '**Missing evidence:**', '');
+    for (const item of pkg.missingEvidence) {
+      lines.push(`- ${singleLine(item)}`);
+    }
+  }
   if (pkg.uncertaintyNotes.length > 0) {
     lines.push('', '**Uncertainty & missing evidence:**', '');
     for (const note of pkg.uncertaintyNotes) {
@@ -547,71 +634,53 @@ export function formatReviewPackageMarkdown(
     }
   }
 
-  lines.push(
-    '',
-    '## Next Read-Only Check (Verification Step)',
-    '',
-    '- **Type:** Suggested verification step (`read_only: true`) — **not a remediation proposal**',
-    `- **Action:** ${singleLine(pkg.nextReadOnlyCheck.action)}`,
-    `- **Rationale:** ${singleLine(pkg.nextReadOnlyCheck.rationale)}`,
-    `- **Cited evidence:** ${pkg.nextReadOnlyCheck.evidence_refs.map(inlineCode).join(', ')}`,
-    '',
-    '## Remediation Proposal',
-    '',
-    `- ${pkg.remediationProposalNote}`,
-  );
+  if (pkg.nextReadOnlyCheck) {
+    lines.push(
+      '',
+      '## Next Read-Only Check (Verification Step)',
+      '',
+      '- **Type:** Suggested verification step (`read_only: true`) — **not a remediation proposal**',
+      `- **Action:** ${singleLine(pkg.nextReadOnlyCheck.action)}`,
+      `- **Rationale:** ${singleLine(pkg.nextReadOnlyCheck.rationale)}`,
+      `- **Cited evidence:** ${pkg.nextReadOnlyCheck.evidence_refs.map(inlineCode).join(', ')}`,
+    );
+  }
+
+  lines.push('', '## Remediation Proposal', '', `- ${pkg.remediationProposalNote}`);
 
   if (pkg.recommendation) {
+    const rec = pkg.recommendation;
     lines.push(
-      `- **Status:** ${inlineCode(pkg.recommendation.status)}`,
-      `- **Justification:** ${singleLine(pkg.recommendation.justification)}`,
-      `- **Expected impact:** ${singleLine(pkg.recommendation.expected_impact || 'Unavailable')}`,
-      `- **Affected components:** ${
-        pkg.recommendation.affected_components.length > 0
-          ? pkg.recommendation.affected_components.map(inlineCode).join(', ')
-          : 'None listed'
-      }`,
+      `- **Status:** ${inlineCode(pkg.recommendationStatus ?? 'proposed')}`,
+      `- **Proposed remediation:** ${singleLine(rec.proposed_remediation)}`,
+      `- **Justification:** ${singleLine(rec.justification)}`,
+      `- **Expected impact:** ${singleLine(rec.impact)}`,
+      `- **Affected components:** ${rec.affected_components.map(inlineCode).join(', ')}`,
     );
-    if (pkg.recommendation.proposed_actions.length > 0) {
-      lines.push('- **Proposed actions (human-executed only):**');
-      for (const act of pkg.recommendation.proposed_actions) {
-        lines.push(
-          `  - **${singleLine(act.title)}** (${inlineCode(act.target_component)}): ${singleLine(act.description)}`,
-        );
-      }
-    }
-    if (pkg.recommendation.prerequisites.length > 0) {
+    if (rec.prerequisites.length > 0) {
       lines.push('- **Prerequisites:**');
-      for (const item of pkg.recommendation.prerequisites) lines.push(`  - ${singleLine(item)}`);
+      for (const item of rec.prerequisites) lines.push(`  - ${singleLine(item)}`);
     }
-    if (pkg.recommendation.risks_and_mitigations.length > 0) {
-      lines.push('- **Risks & mitigations:**');
-      for (const item of pkg.recommendation.risks_and_mitigations) {
-        lines.push(`  - ${singleLine(item.risk)} → ${singleLine(item.mitigation)}`);
-      }
+    lines.push('- **Ordered steps (human-executed only):**');
+    rec.ordered_steps.forEach((step, idx) => {
+      lines.push(`  ${idx + 1}. ${singleLine(step)}`);
+    });
+    lines.push('- **Risks & mitigations:**');
+    for (const item of rec.risks_and_mitigations) {
+      lines.push(`  - ${singleLine(item.risk)} → ${singleLine(item.mitigation)}`);
     }
-    if (pkg.recommendation.validation_checklist.length > 0) {
-      lines.push('- **Validation checklist:**');
-      for (const item of pkg.recommendation.validation_checklist) {
-        lines.push(`  - [ ] ${singleLine(item)}`);
-      }
+    lines.push('- **Validation checks (`read_only: true`):**');
+    for (const item of rec.validation_checks) {
+      lines.push(
+        `  - [ ] ${inlineCode(item.check)} — success criteria: ${singleLine(item.success_criteria)}`,
+      );
     }
-    if (pkg.recommendation.success_criteria.length > 0) {
-      lines.push('- **Success criteria:**');
-      for (const item of pkg.recommendation.success_criteria) lines.push(`  - ${singleLine(item)}`);
-    }
-    if (pkg.recommendation.rollback_conditions.length > 0) {
-      lines.push('- **Rollback conditions:**');
-      for (const item of pkg.recommendation.rollback_conditions) {
-        lines.push(`  - ${singleLine(item)}`);
-      }
-    }
-    if (pkg.recommendation.rollback_procedure.length > 0) {
-      lines.push('- **Proposed rollback procedure:**');
-      for (const item of pkg.recommendation.rollback_procedure) {
-        lines.push(`  - ${singleLine(item)}`);
-      }
-    }
+    lines.push('- **Rollback conditions:**');
+    for (const item of rec.rollback_conditions) lines.push(`  - ${singleLine(item)}`);
+    lines.push('- **Proposed rollback procedure:**');
+    rec.rollback_procedure.forEach((step, idx) => {
+      lines.push(`  ${idx + 1}. ${singleLine(step)}`);
+    });
   }
 
   lines.push(
@@ -652,9 +721,9 @@ export function formatReviewPackageMarkdown(
     lines.push(`- **Elapsed time:** ${inlineCode(elapsedText)}`);
   }
 
-  if (pkg.provenance.usage !== undefined && pkg.provenance.usage !== null) {
+  if (pkg.provenance.usage && pkg.provenance.usage.tokensReported) {
     lines.push(
-      `- **Token usage:** prompt=${inlineCode(formatTokenCount(pkg.provenance.usage.prompt_tokens))}, completion=${inlineCode(formatTokenCount(pkg.provenance.usage.completion_tokens))}, total=${inlineCode(formatTokenCount(pkg.provenance.usage.total_tokens))}`,
+      `- **Token usage:** prompt=${inlineCode(formatTokenCount(pkg.provenance.usage.promptTokens))}, completion=${inlineCode(formatTokenCount(pkg.provenance.usage.completionTokens))}, total=${inlineCode(formatTokenCount(pkg.provenance.usage.totalTokens))}`,
     );
   } else {
     lines.push('- **Token usage:** Unavailable');
@@ -692,6 +761,11 @@ export function formatReviewPackageMarkdown(
     `- Read-only tools only: ${inlineCode(String(pkg.safety.read_only_tools_only))}`,
     `- Database credentials exposed to model: ${inlineCode(String(pkg.safety.database_credentials_exposed_to_model))}`,
     `- Automatic remediation performed: ${inlineCode(String(pkg.safety.automatic_remediation_performed))}`,
+    ...(pkg.safety.untrusted_evidence_isolated !== undefined
+      ? [
+          `- Untrusted evidence isolated: ${inlineCode(String(pkg.safety.untrusted_evidence_isolated))}`,
+        ]
+      : []),
     `- Allowed tools: ${pkg.safety.allowed_tools.length > 0 ? pkg.safety.allowed_tools.map(inlineCode).join(', ') : 'none'}`,
     '',
   );
@@ -707,11 +781,11 @@ export interface ApprovalPackageJsonExport {
   shipment_id: string | null;
   investigation_id: string;
   source_schema_version: '1' | '2';
-  classification: InvestigationClassification;
+  classification: DetectionClassification;
   classification_source: 'v2_report' | 'derived_from_v1_outcome';
-  severity: IncidentSeverity | null;
+  severity: SeverityLevel | null;
   failure_domain: string | null;
-  confidence: ConfidenceAssessment | null;
+  confidence: ConfidenceLevel | null;
   evidence_citations: {
     finding_id: string;
     citation: string;
@@ -719,10 +793,21 @@ export interface ApprovalPackageJsonExport {
     value: string;
   }[];
   uncertainty_notes: string[];
+  recommendation_status: RecommendationStatus | null;
+  withheld_reason: string | null;
   recommendation: RemediationRecommendationV2 | null;
-  usage: TokenUsage | null;
+  approval_package: ApprovalPackageV2 | null;
+  usage: {
+    prompt_tokens: number | null;
+    completion_tokens: number | null;
+    total_tokens: number | null;
+    tokens_reported: boolean;
+  } | null;
   review_decision: LocalReviewDecision;
-  safety: SafetyBoundary & { approval_records_human_decision_only: true };
+  safety: SafetyBoundary & {
+    untrusted_evidence_isolated?: true;
+    approval_records_human_decision_only: true;
+  };
   report: AnyInvestigationReport;
 }
 
@@ -761,8 +846,18 @@ export function buildApprovalPackageJson(
       })),
     ),
     uncertainty_notes: pkg.uncertaintyNotes,
+    recommendation_status: pkg.recommendationStatus,
+    withheld_reason: pkg.withheldReason,
     recommendation: pkg.recommendation,
-    usage: pkg.provenance.usage ?? null,
+    approval_package: pkg.approvalPackage,
+    usage: pkg.provenance.usage
+      ? {
+          prompt_tokens: pkg.provenance.usage.promptTokens,
+          completion_tokens: pkg.provenance.usage.completionTokens,
+          total_tokens: pkg.provenance.usage.totalTokens,
+          tokens_reported: pkg.provenance.usage.tokensReported,
+        }
+      : null,
     review_decision: { ...pkg.reviewDecision, persistence: 'local_only' },
     safety: {
       ...pkg.safety,
@@ -801,7 +896,7 @@ export function downloadApprovalPackageJson(
 ): string {
   const payload = buildApprovalPackageJson(pkg, report, options);
   return triggerBlobDownload(
-    `${JSON.stringify(payload, null, 2)}\n`,
+    JSON.stringify(payload, null, 2),
     'application/json;charset=utf-8',
     pkg.jsonFilename,
   );

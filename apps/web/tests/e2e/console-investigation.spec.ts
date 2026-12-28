@@ -187,6 +187,7 @@ test('console investigation renders cited report, jumps to evidence record, and 
   expect(idBox?.height ?? 999).toBeLessThan(60);
   expect(alertBox?.height ?? 999).toBeLessThan(60);
 
+  await page.getByLabel('Investigation contract version').selectOption('1');
   await idInput.fill('CC-INV-001');
   await page.getByRole('button', { name: 'Investigate shipment' }).click();
 
@@ -247,6 +248,7 @@ test('console investigation layout has no horizontal overflow at 390x844 and 136
   expect(idBox?.height ?? 999).toBeLessThan(60);
   expect(alertBox?.height ?? 999).toBeLessThan(60);
 
+  await page.getByLabel('Investigation contract version').selectOption('1');
   await idInput.fill('CC-INV-001');
     await page.getByRole('button', { name: 'Investigate shipment' }).click();
     await expect(page.locator('[data-investigation-state="ready"]')).toBeVisible();
@@ -285,6 +287,7 @@ test('review package exports Markdown with zero extra calls and never exports A 
   });
 
   await page.goto('/console');
+  await page.getByLabel('Investigation contract version').selectOption('1');
   const idInput = page.getByLabel('Investigation Tracking ID');
   await idInput.fill('CC-SHIP-A');
   await page.getByRole('button', { name: 'Investigate shipment' }).click();
@@ -385,6 +388,7 @@ test('review package details and downloaded Markdown match source tool_calls and
   });
 
   await page.goto('/console');
+  await page.getByLabel('Investigation contract version').selectOption('1');
   await page.getByLabel('Investigation Tracking ID').fill('CC-PROV-001');
   await page.getByRole('button', { name: 'Investigate shipment' }).click();
   await expect(page.locator('[data-investigation-state="ready"]')).toBeVisible();

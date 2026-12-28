@@ -1,0 +1,434 @@
+{
+  "schema_version": "2",
+  "investigation_id": "10000000-0000-4000-8000-000000000001",
+  "generated_at": "2026-12-28T10:20:04.200000Z",
+  "mode": "model_backed",
+  "tracking_id": "CC-L2-FIXTURE-01",
+  "alert": {
+    "alert_id": "alert-incident_worker_unreachable",
+    "alert_type": "STALE_TRACKING",
+    "summary": "Tracking status has not progressed as expected for this shipment.",
+    "source": "operator-console",
+    "triggered_at": "2026-12-28T10:20:00Z",
+    "last_seen_sequence": null,
+    "expected_max_age_seconds": null
+  },
+  "detection": {
+    "classification": "incident",
+    "failure_domain": "worker_runtime",
+    "severity": "high",
+    "justification": "Accepted event seq 2 is PUBLISHED while projection remains at seq 1, Redis group lag is 1, and the independent worker probe is unreachable.",
+    "evidence_refs": [
+      "ev-1",
+      "ev-2"
+    ]
+  },
+  "diagnosis": {
+    "root_cause": "tracking-worker is unreachable on its internal health probe while published stream events await projection.",
+    "confidence": "medium",
+    "confidence_justification": "Corroborated by trailing projection, Redis lag=1 with idle consumer, and unreachable worker probe; container exit logs are not collected.",
+    "causal_chain": [
+      {
+        "step": 1,
+        "component": "outbox-publisher",
+        "observation": "Outbox seq 2 was PUBLISHED while publisher probe is healthy.",
+        "evidence_refs": [
+          "ev-1",
+          "ev-2"
+        ],
+        "field_paths": [
+          "ev-1:data.accepted.outbox.status",
+          "ev-2:data.publisher_probe.status"
+        ]
+      },
+      {
+        "step": 2,
+        "component": "tracking-worker",
+        "observation": "Worker health probe returned unavailable (unreachable) while consumer-group lag is 1 and idle_ms is 299000.",
+        "evidence_refs": [
+          "ev-2"
+        ],
+        "field_paths": [
+          "ev-2:data.worker_probe.status",
+          "ev-2:data.worker_probe.error",
+          "ev-2:data.redis_consumer_group.lag"
+        ]
+      },
+      {
+        "step": 3,
+        "component": "tracking-projection",
+        "observation": "Customer projection remains at seq 1 behind accepted seq 2.",
+        "evidence_refs": [
+          "ev-1"
+        ],
+        "field_paths": [
+          "ev-1:data.comparison.accepted_sequence",
+          "ev-1:data.comparison.projected_sequence"
+        ]
+      }
+    ],
+    "evidence_refs": [
+      "ev-1",
+      "ev-2"
+    ],
+    "alternative_hypotheses": [
+      {
+        "id": "alt-1",
+        "explanation": "Network isolation or DNS mismatch could block both Redis reads and the health probe while the worker process remains alive.",
+        "why_not_proven": "Container runtime status and logs are outside current probes.",
+        "evidence_refs": [
+          "ev-2"
+        ],
+        "required_evidence": "Orchestrator container state and tracking-worker logs."
+      }
+    ],
+    "missing_evidence": [
+      "Container exit code and recent tracking-worker logs."
+    ]
+  },
+  "timeline": [
+    {
+      "timestamp": "2026-12-28T10:00:01.400000Z",
+      "component": "tracking-worker",
+      "event": "Tracking projection updated to seq 1 (SHIPMENT_CREATED at DEL).",
+      "evidence_refs": [
+        "ev-1"
+      ],
+      "field_paths": [
+        "ev-1:data.projection.projected_at"
+      ]
+    },
+    {
+      "timestamp": "2026-12-28T10:15:00Z",
+      "component": "shipment-scanner",
+      "event": "Shipment event seq 2 (PICKED_UP) occurred at DEL.",
+      "evidence_refs": [
+        "ev-1"
+      ],
+      "field_paths": [
+        "ev-1:data.accepted.occurred_at"
+      ]
+    },
+    {
+      "timestamp": "2026-12-28T10:15:01Z",
+      "component": "shipment-scanner",
+      "event": "Scanner committed event seq 2 (PICKED_UP) to PostgreSQL.",
+      "evidence_refs": [
+        "ev-1"
+      ],
+      "field_paths": [
+        "ev-1:data.accepted.ingested_at"
+      ]
+    },
+    {
+      "timestamp": "2026-12-28T10:15:01.250000Z",
+      "component": "outbox-publisher",
+      "event": "Outbox published event seq 2 to Redis Streams (status=PUBLISHED).",
+      "evidence_refs": [
+        "ev-1"
+      ],
+      "field_paths": [
+        "ev-1:data.accepted.outbox.published_at",
+        "ev-1:data.accepted.outbox.status"
+      ]
+    },
+    {
+      "timestamp": "2026-12-28T10:20:00.500000Z",
+      "component": "tracking-evidence-api",
+      "event": "Evidence API snapshot assembled (accepted=2, projected=1).",
+      "evidence_refs": [
+        "ev-1"
+      ],
+      "field_paths": [
+        "ev-1:observed_at"
+      ]
+    },
+    {
+      "timestamp": "2026-12-28T10:20:00.500000Z",
+      "component": "pipeline-health-api",
+      "event": "Independent pipeline probe observed worker=unavailable (error=unreachable), publisher=healthy (error=None).",
+      "evidence_refs": [
+        "ev-2"
+      ],
+      "field_paths": [
+        "ev-2:observed_at",
+        "ev-2:data.worker_probe.status",
+        "ev-2:data.publisher_probe.status"
+      ]
+    }
+  ],
+  "findings": [
+    {
+      "id": "f-1",
+      "statement": "Accepted sequence 2 is ahead of projected sequence 1 (lag=1 event, projection_caught_up=false). Outbox status is PUBLISHED.",
+      "certainty": "observed",
+      "evidence_refs": [
+        "ev-1"
+      ],
+      "field_paths": [
+        "ev-1:data.comparison.accepted_sequence",
+        "ev-1:data.comparison.projected_sequence",
+        "ev-1:data.comparison.projection_lag_events",
+        "ev-1:data.comparison.projection_caught_up",
+        "ev-1:data.accepted.outbox.status"
+      ]
+    },
+    {
+      "id": "f-2",
+      "statement": "Independent pipeline health observed worker_probe=unavailable (error=unreachable), publisher_probe=healthy (error=None), outbox_pending=0.",
+      "certainty": "observed",
+      "evidence_refs": [
+        "ev-2"
+      ],
+      "field_paths": [
+        "ev-2:data.worker_probe.status",
+        "ev-2:data.worker_probe.error",
+        "ev-2:data.publisher_probe.status",
+        "ev-2:data.publisher_probe.error",
+        "ev-2:data.outbox.pending_count"
+      ]
+    }
+  ],
+  "recommendation_status": "proposed",
+  "withheld_reason": null,
+  "recommendation": {
+    "proposed_remediation": "Inspect tracking-worker container state and logs, then restore the worker if stopped or restart it after resolving the underlying runtime error.",
+    "justification": "Publisher is healthy and outbox backlog is 0; restoring tracking-worker consumption unblocks projection catch-up from the durable Redis stream.",
+    "evidence_refs": [
+      "ev-1",
+      "ev-2"
+    ],
+    "prerequisites": [
+      "Read-only access to container status and tracking-worker logs.",
+      "Human operator approval before starting or restarting any container."
+    ],
+    "ordered_steps": [
+      "Inspect tracking-worker container status, exit code, and recent logs (read-only).",
+      "Verify no configuration or OOM failure is recurring before restarting.",
+      "With human approval, start or restart tracking-worker in the target environment.",
+      "Confirm worker /health/ready returns HTTP 200 and consumer lag drains to 0."
+    ],
+    "affected_components": [
+      "tracking-worker",
+      "tracking_projections",
+      "tracking_events"
+    ],
+    "impact": "Restores asynchronous projection updates; idempotent event_id writes prevent duplicate history rows.",
+    "risks_and_mitigations": [
+      {
+        "risk": "Restarting a crash-looping worker masks the root error.",
+        "mitigation": "Capture logs and exit code first; halt if crashes recur."
+      },
+      {
+        "risk": "Replaying a large backlog temporarily increases PostgreSQL write load.",
+        "mitigation": "Monitor batch size and database latency during catch-up."
+      }
+    ],
+    "validation_checks": [
+      {
+        "check": "GET /api/v1/pipeline/health",
+        "success_criteria": "worker_probe.status == 'healthy' and lag == 0.",
+        "read_only": true
+      },
+      {
+        "check": "GET /api/v1/tracking/CC-L2-FIXTURE-01/evidence",
+        "success_criteria": "projection_caught_up == true with seq 2 == seq 2.",
+        "read_only": true
+      }
+    ],
+    "rollback_conditions": [
+      "tracking-worker exits again within 60 seconds of restart.",
+      "projection_failures_total increases or PostgreSQL latency degrades sharply."
+    ],
+    "rollback_procedure": [
+      "Stop the restarted tracking-worker instance to halt error churn.",
+      "Leave committed shipments and durable Redis stream entries untouched.",
+      "Escalate captured logs and error categories to the platform owner."
+    ]
+  },
+  "approval_package": {
+    "package_id": "20000000-0000-4000-8000-000000000001",
+    "investigation_id": "10000000-0000-4000-8000-000000000001",
+    "generated_at": "2026-12-28T10:20:04.200000Z",
+    "status": "pending_review",
+    "human_approval_required": true,
+    "execution_allowed": false,
+    "withheld_reason": null
+  },
+  "evidence": [
+    {
+      "ref_id": "ev-1",
+      "source": "tracking_evidence_api",
+      "tool_name": "get_tracking_evidence",
+      "target": "/api/v1/tracking/CC-L2-FIXTURE-01/evidence",
+      "status": "available",
+      "http_status": 200,
+      "observed_at": "2026-12-28T10:20:00.500000Z",
+      "collected_at": "2026-12-28T10:20:00.500000Z",
+      "error_code": null,
+      "error_detail": null,
+      "data": {
+        "tracking_id": "CC-L2-FIXTURE-01",
+        "shipment_id": "30000000-0000-4000-8000-000000000001",
+        "observed_at": "2026-12-28T10:20:00.500000Z",
+        "accepted": {
+          "event_id": "40000000-0000-4000-8000-000000000002",
+          "sequence": 2,
+          "event_type": "PICKED_UP",
+          "facility_id": "DEL",
+          "correlation_id": "50000000-0000-4000-8000-000000000002",
+          "occurred_at": "2026-12-28T10:15:00Z",
+          "ingested_at": "2026-12-28T10:15:01Z",
+          "outbox": {
+            "outbox_id": "60000000-0000-4000-8000-000000000002",
+            "status": "PUBLISHED",
+            "created_at": "2026-12-28T10:15:01Z",
+            "published_at": "2026-12-28T10:15:01.250000Z",
+            "attempt_count": 1,
+            "stream_message_id": "1735380901250-0",
+            "last_error": null
+          }
+        },
+        "projection": {
+          "event_id": "40000000-0000-4000-8000-000000000001",
+          "sequence": 1,
+          "event_type": "SHIPMENT_CREATED",
+          "facility_id": "DEL",
+          "correlation_id": "50000000-0000-4000-8000-000000000001",
+          "occurred_at": "2026-12-28T10:00:00Z",
+          "ingested_at": "2026-12-28T10:00:01Z",
+          "projected_at": "2026-12-28T10:00:01.400000Z"
+        },
+        "comparison": {
+          "accepted_sequence": 2,
+          "projected_sequence": 1,
+          "projection_lag_events": 1,
+          "projection_caught_up": false
+        },
+        "redis_consumer_group": {
+          "scope": "consumer_group_wide",
+          "status": "available",
+          "stream": "causalchain:shipments:v1",
+          "consumer_group": "tracking-projector-v1",
+          "pending_entries": 0,
+          "lag": 1,
+          "consumers": 1,
+          "error": null
+        }
+      }
+    },
+    {
+      "ref_id": "ev-2",
+      "source": "pipeline_health_api",
+      "tool_name": "get_pipeline_health",
+      "target": "/api/v1/pipeline/health",
+      "status": "available",
+      "http_status": 200,
+      "observed_at": "2026-12-28T10:20:00.500000Z",
+      "collected_at": "2026-12-28T10:20:00.500000Z",
+      "error_code": null,
+      "error_detail": null,
+      "data": {
+        "observed_at": "2026-12-28T10:20:00.500000Z",
+        "outbox": {
+          "pending_count": 0,
+          "oldest_pending_age_seconds": null,
+          "failed_count": 0
+        },
+        "projections": {
+          "total_shipments": 1,
+          "projected_shipments": 1,
+          "latest_projected_at": "2026-12-28T10:00:01.400000Z"
+        },
+        "redis_consumer_group": {
+          "scope": "consumer_group_wide",
+          "status": "available",
+          "stream": "causalchain:shipments:v1",
+          "consumer_group": "tracking-projector-v1",
+          "pending_entries": 0,
+          "lag": 1,
+          "consumers": 1,
+          "consumer_details": [
+            {
+              "name": "worker-demo-1",
+              "pending": 0,
+              "idle_ms": 299000
+            }
+          ],
+          "error": null
+        },
+        "worker_probe": {
+          "status": "unavailable",
+          "http_status": null,
+          "latency_ms": null,
+          "error": "unreachable",
+          "last_projected_at": null,
+          "failures_total": null,
+          "last_error_category": null
+        },
+        "publisher_probe": {
+          "status": "healthy",
+          "http_status": 200,
+          "latency_ms": 4.2,
+          "error": null,
+          "last_published_at": "2026-12-28T10:15:01.250000Z",
+          "failures_total": 0,
+          "last_error_category": null
+        }
+      }
+    }
+  ],
+  "uncertainty_notes": [
+    "Container exit code and runtime logs are not collected by get_pipeline_health."
+  ],
+  "usage": {
+    "provider": "nvidia_nemotron",
+    "model": "nvidia/nemotron-3.5-lightning-30b-a3b",
+    "attempts": [
+      {
+        "provider": "nvidia_nemotron",
+        "model": "nvidia/nemotron-3.5-lightning-30b-a3b",
+        "status": "accepted",
+        "error_code": null,
+        "duration_ms": 18420.5,
+        "prompt_tokens": 1620,
+        "completion_tokens": 640,
+        "total_tokens": 2260
+      }
+    ],
+    "tool_calls": [
+      {
+        "tool_name": "get_tracking_evidence",
+        "arguments": {
+          "tracking_id": "CC-L2-FIXTURE-01"
+        },
+        "evidence_ref": "ev-1",
+        "status": "available",
+        "duration_ms": 19.2
+      },
+      {
+        "tool_name": "get_pipeline_health",
+        "arguments": {},
+        "evidence_ref": "ev-2",
+        "status": "available",
+        "duration_ms": 14.8
+      }
+    ],
+    "prompt_tokens": 1620,
+    "completion_tokens": 640,
+    "total_tokens": 2260,
+    "tokens_reported": true,
+    "total_deadline_seconds": 60.0,
+    "elapsed_ms": 18460.1
+  },
+  "safety": {
+    "read_only_tools_only": true,
+    "database_credentials_exposed_to_model": false,
+    "automatic_remediation_performed": false,
+    "untrusted_evidence_isolated": true,
+    "allowed_tools": [
+      "get_tracking_evidence",
+      "get_pipeline_health"
+    ]
+  }
+}

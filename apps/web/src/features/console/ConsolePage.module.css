@@ -1461,6 +1461,33 @@
   }
 }
 
+.inlineSelectLabel {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.8125rem;
+  font-weight: 500;
+  color: var(--console-ink-secondary);
+  white-space: nowrap;
+}
+
+.compactSelect {
+  padding: 7px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--console-border-strong);
+  background: var(--console-bg);
+  color: var(--console-ink);
+  font-size: 0.8125rem;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.compactSelect:focus-visible {
+  outline: 2px solid var(--status-healthy);
+  outline-offset: 2px;
+  border-color: var(--status-healthy);
+}
+
 @media (max-width: 520px) {
   .journeyList {
     grid-template-columns: minmax(0, 1fr);

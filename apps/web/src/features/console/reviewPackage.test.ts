@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   DEFAULT_STALE_ALERT_SUMMARY,
+  parseInvestigationReport,
   type InvestigationReport,
 } from '../../services/api/investigationReport';
 import {
@@ -9,7 +10,8 @@ import {
   buildReviewPackage,
   formatReviewPackageMarkdown,
 } from './reviewPackage';
-import type { InvestigationReportV2 } from '../../services/api/investigationReport';
+import workerUnreachableFixture from '../../test-fixtures/level2/incident_worker_unreachable.json';
+import publicationBacklogFixture from '../../test-fixtures/level2/incident_publication_backlog.json';
 
 function makeReport(overrides?: Partial<InvestigationReport>): InvestigationReport {
   return {
@@ -316,42 +318,11 @@ describe('reviewPackage', () => {
     expect(md).toContain('- **Token usage:** Unavailable');
   });
 
-  it('builds Level 2 JSON and Markdown exports with local_only review decision and usage preserving zero/null', () => {
-    const base = makeReport();
-    const v2Report: InvestigationReportV2 = {
-      ...base,
-      schema_version: '2',
-      model: {
-        ...base.model,
-        usage: { prompt_tokens: 0, completion_tokens: 210, total_tokens: null },
-      },
-      classification: 'incident',
-      severity: 'high',
-      failure_domain: 'tracking-projection',
-      confidence: {
-        level: 'medium',
-        score: 0.7,
-        explanation: 'Worker liveness not observed.',
-      },
-      primary_diagnosis: 'Projection trails published scan 3.',
-      recommendation: {
-        status: 'withheld',
-        withheld_reason: 'Worker liveness is not observed.',
-        proposed_actions: [],
-        justification: 'Cannot safely prescribe restart without liveness logs.',
-        prerequisites: [],
-        expected_impact: 'None.',
-        affected_components: ['tracking-worker'],
-        risks_and_mitigations: [],
-        validation_checklist: [],
-        success_criteria: [],
-        rollback_conditions: [],
-        rollback_procedure: [],
-        evidence_refs: ['ev-2'],
-        requires_human_approval: true,
-        executed: false,
-      },
-    };
+  it('builds Level 2 JSON and Markdown exports with local_only review decision and honest token usage', () => {
+    const v2Report = parseInvestigationReport(workerUnreachableFixture);
+    expect(v2Report?.schema_version).toBe('2');
+    if (!v2Report || v2Report.schema_version !== '2') return;
+
     const decision = {
       decision: 'revision_requested' as const,
       comment: 'Need worker logs first.',
@@ -366,15 +337,23 @@ describe('reviewPackage', () => {
     expect(md).toContain('## Human Review Decision (Local-Only)');
     expect(md).toContain('Revision requested (`revision_requested`)');
     expect(md).toContain('Need worker logs first.');
-    expect(md).toContain('prompt=`0`, completion=`210`, total=`Unavailable`');
-    expect(md).toContain('Recommendation withheld: Worker liveness is not observed.');
+    expect(md).toContain('prompt=`1620`, completion=`640`, total=`2260`');
+    expect(md).toContain('execution_allowed=`false`');
+    expect(md).toContain('GET /api/v1/pipeline/health');
+    expect(md).toContain('Untrusted evidence isolated: `true`');
 
     const json = buildApprovalPackageJson(pkg, v2Report, {
       exportedAt: '2026-12-28T10:16:00Z',
     });
     expect(json.export_format).toBe('causalchain.approval_package.v1');
     expect(json.review_decision).toEqual(decision);
-    expect(json.usage).toEqual({ prompt_tokens: 0, completion_tokens: 210, total_tokens: null });
+    expect(json.usage).toEqual({
+      prompt_tokens: 1620,
+      completion_tokens: 640,
+      total_tokens: 2260,
+      tokens_reported: true,
+    });
+    expect(json.approval_package?.status).toBe('pending_review');
     expect(json.safety.approval_records_human_decision_only).toBe(true);
     expect(json.safety.automatic_remediation_performed).toBe(false);
 
@@ -382,5 +361,20 @@ describe('reviewPackage', () => {
     expect(() =>
       buildReviewPackage(v2Report, { ...decision, trackingId: 'CC-SHIP-B' }),
     ).toThrow(/Refusing to attach review decision/);
+
+    // Verify tokens_reported: false exports Unavailable and preserves nulls
+    const backlogReport = parseInvestigationReport(publicationBacklogFixture);
+    expect(backlogReport?.schema_version).toBe('2');
+    if (!backlogReport || backlogReport.schema_version !== '2') return;
+    const backlogPkg = buildReviewPackage(backlogReport);
+    const backlogMd = formatReviewPackageMarkdown(backlogPkg);
+    expect(backlogMd).toContain('- **Token usage:** Unavailable');
+    const backlogJson = buildApprovalPackageJson(backlogPkg, backlogReport);
+    expect(backlogJson.usage).toEqual({
+      prompt_tokens: null,
+      completion_tokens: null,
+      total_tokens: null,
+      tokens_reported: false,
+    });
   });
 });

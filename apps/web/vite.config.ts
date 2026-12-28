@@ -7,6 +7,10 @@ export default defineConfig(({ mode }) => {
   const investigatorTarget = env.CAUSALCHAIN_INVESTIGATOR_TARGET || 'http://127.0.0.1:8002';
 
   const proxy = {
+    '/api/v2/investigations': {
+      target: investigatorTarget,
+      changeOrigin: true,
+    },
     '/api/v1/investigations': {
       target: investigatorTarget,
       changeOrigin: true,

@@ -2,9 +2,8 @@ import { useState, type ReactNode } from 'react';
 import { formatLatencyMs, formatUtcTimestamp } from '../../lib/format';
 import type {
   AnyInvestigationReport,
-  InvestigationClassification,
-  RemediationRecommendationV2,
-  TokenUsage,
+  DetectionClassification,
+  RecommendationStatus,
 } from '../../services/api/investigationReport';
 import {
   decisionRequiresComment,
@@ -17,6 +16,7 @@ import {
   formatClassificationLabel,
   formatSeverityLabel,
   type ReviewPackage,
+  type ReviewPackageProvenance,
 } from './reviewPackage';
 import styles from './ConsolePage.module.css';
 
@@ -47,13 +47,13 @@ export function OperatorJourneyRail({
   hasReport,
   isRunning,
   classification,
-  recommendation,
+  recommendationStatus,
   decision,
 }: {
   hasReport: boolean;
   isRunning: boolean;
-  classification: InvestigationClassification | null;
-  recommendation: RemediationRecommendationV2 | null;
+  classification: DetectionClassification | null;
+  recommendationStatus: RecommendationStatus | null;
   decision: ReviewDecisionStatus | null;
 }) {
   const steps: { id: string; label: string; state: string; detail: string }[] = [
@@ -72,11 +72,7 @@ export function OperatorJourneyRail({
     {
       id: 'stage-diagnosis',
       label: 'Diagnosis',
-      state: !hasReport
-        ? 'idle'
-        : classification === 'inconclusive'
-          ? 'attention'
-          : 'done',
+      state: !hasReport ? 'idle' : classification === 'inconclusive' ? 'attention' : 'done',
       detail: !hasReport
         ? 'Pending'
         : classification
@@ -88,29 +84,23 @@ export function OperatorJourneyRail({
       label: 'Recommendation',
       state: !hasReport
         ? 'idle'
-        : recommendation?.status === 'withheld'
+        : recommendationStatus === 'withheld'
           ? 'attention'
-          : recommendation
+          : recommendationStatus === 'proposed'
             ? 'done'
             : 'muted',
       detail: !hasReport
         ? 'Pending'
-        : !recommendation
-          ? 'Check only (v1)'
-          : recommendation.status === 'proposed'
-            ? 'Proposed'
-            : recommendation.status === 'withheld'
-              ? 'Withheld'
-              : 'Not needed',
+        : recommendationStatus === 'proposed'
+          ? 'Proposed'
+          : recommendationStatus === 'withheld'
+            ? 'Withheld'
+            : 'Check only (v1)',
     },
     {
       id: 'stage-human-review',
       label: 'Human Review',
-      state: !hasReport
-        ? 'idle'
-        : decision && decision !== 'pending'
-          ? 'done'
-          : 'attention',
+      state: !hasReport ? 'idle' : decision && decision !== 'pending' ? 'done' : 'attention',
       detail: !hasReport
         ? 'Locked'
         : decision === 'approved'
@@ -155,10 +145,6 @@ export function OperatorJourneyRail({
 }
 
 export function IncidentSummaryGrid({ pkg }: { pkg: ReviewPackage }) {
-  const confidenceText = pkg.confidence
-    ? `${pkg.confidence.level}${pkg.confidence.score !== null ? ` (${Math.round(pkg.confidence.score * 100)}%)` : ''}`
-    : 'Unavailable (v1 report)';
-
   const durationText =
     pkg.provenance.elapsedMs !== undefined && pkg.provenance.elapsedMs !== null
       ? `${formatLatencyMs(pkg.provenance.elapsedMs)}${
@@ -175,9 +161,13 @@ export function IncidentSummaryGrid({ pkg }: { pkg: ReviewPackage }) {
         <span className={styles.summaryValue}>
           {formatClassificationLabel(pkg.classification)}
         </span>
-        {pkg.classificationSource === 'derived_from_v1_outcome' && (
-          <span className={styles.summaryHint}>Derived from v1 outcome</span>
-        )}
+        <span className={styles.summaryHint}>
+          {pkg.classificationSource === 'derived_from_v1_outcome'
+            ? 'Derived from v1 outcome'
+            : pkg.approvalPackage
+              ? `Package: ${pkg.approvalPackage.status}`
+              : 'Verified report'}
+        </span>
       </div>
       <div className={styles.summaryCell}>
         <span className={styles.summaryLabel}>Severity / Domain</span>
@@ -190,17 +180,30 @@ export function IncidentSummaryGrid({ pkg }: { pkg: ReviewPackage }) {
       </div>
       <div className={styles.summaryCell}>
         <span className={styles.summaryLabel}>Confidence</span>
-        <span className={styles.summaryValue}>{confidenceText}</span>
+        <span className={styles.summaryValue}>
+          {pkg.confidence ? pkg.confidence : 'Unavailable (v1)'}
+        </span>
         <span className={styles.summaryHint}>
-          {pkg.confidence ? pkg.confidence.explanation : 'Not provided in schema v1'}
+          {pkg.confidenceJustification ?? 'Not provided in schema v1'}
         </span>
       </div>
       <div className={styles.summaryCell}>
-        <span className={styles.summaryLabel}>Stage / Duration</span>
-        <span className={`${styles.summaryValue} ${styles.mono}`} translate="no">
-          {pkg.lastObservedStage}
+        <span className={styles.summaryLabel}>
+          {pkg.lastObservedStage ? 'Stage / Duration' : 'Duration / Budget'}
         </span>
-        <span className={`${styles.summaryHint} ${styles.tabular}`}>{durationText}</span>
+        <span className={`${styles.summaryValue} ${styles.mono}`} translate="no">
+          {pkg.lastObservedStage ??
+            (pkg.provenance.elapsedMs !== undefined && pkg.provenance.elapsedMs !== null
+              ? formatLatencyMs(pkg.provenance.elapsedMs)
+              : 'Unavailable')}
+        </span>
+        <span className={`${styles.summaryHint} ${styles.tabular}`}>
+          {pkg.lastObservedStage
+            ? durationText
+            : pkg.provenance.totalDeadlineSeconds
+              ? `${pkg.provenance.totalDeadlineSeconds}s total budget`
+              : 'Budget unavailable'}
+        </span>
       </div>
     </div>
   );
@@ -227,17 +230,13 @@ export function CausalTimelineSection({
         </h3>
         <span className={styles.sectionMeta}>
           {pkg.schemaVersion === '2'
-            ? 'Reported timeline events (UTC)'
+            ? 'Observed evidence timestamps (UTC) + unconfirmed alternatives'
             : 'Derived from observed evidence timestamps (UTC)'}
         </span>
       </div>
       <ol className={styles.timelineList}>
         {pkg.timeline.map((entry) => (
-          <li
-            key={entry.id}
-            className={styles.timelineItem}
-            data-timeline-kind={entry.kind}
-          >
+          <li key={entry.id} className={styles.timelineItem} data-timeline-kind={entry.kind}>
             <div className={styles.timelineMeta}>
               <span
                 className={
@@ -269,9 +268,7 @@ export function RemediationRecommendationSection({
   pkg: ReviewPackage;
   renderRefButtons: (refs: string[]) => ReactNode;
 }) {
-  const rec = pkg.recommendation;
-
-  if (!rec) {
+  if (pkg.schemaVersion === '1') {
     return (
       <article
         id="stage-recommendation"
@@ -295,13 +292,16 @@ export function RemediationRecommendationSection({
     );
   }
 
+  const recStatus = pkg.recommendationStatus ?? 'withheld';
+  const rec = pkg.recommendation;
+
   return (
     <article
       id="stage-recommendation"
       tabIndex={-1}
       className={styles.evidenceCard}
       aria-labelledby="recommendation-title"
-      data-recommendation-state={rec.status}
+      data-recommendation-state={recStatus}
     >
       <div className={styles.findingHeader}>
         <h3 id="recommendation-title" className={styles.evidenceCardTitle}>
@@ -310,83 +310,57 @@ export function RemediationRecommendationSection({
         <div className={styles.findingBadgeRow}>
           <span
             className={`${styles.statusBadge} ${
-              rec.status === 'proposed'
-                ? styles.statusDegraded
-                : rec.status === 'withheld'
-                  ? styles.statusStale
-                  : styles.statusHealthy
+              recStatus === 'proposed' ? styles.statusDegraded : styles.statusStale
             }`}
           >
-            {rec.status === 'proposed'
-              ? 'Proposed · Not executed'
-              : rec.status === 'withheld'
-                ? 'Recommendation withheld'
-                : 'No remediation needed'}
+            {recStatus === 'proposed' ? 'Proposed · Not executed' : 'Recommendation withheld'}
           </span>
-          {renderRefButtons(rec.evidence_refs)}
+          {rec && renderRefButtons(rec.evidence_refs)}
         </div>
       </div>
 
-      {rec.status === 'withheld' && (
+      {recStatus === 'withheld' && (
         <div className={styles.uncertaintyBox} role="note">
           <h4 className={styles.uncertaintyTitle}>Why recommendation was withheld</h4>
           <p className={styles.reportStatement}>
-            {rec.withheld_reason ?? 'Insufficient verified evidence to propose remediation safely.'}
+            {pkg.withheldReason ?? 'Insufficient verified evidence to propose remediation safely.'}
           </p>
         </div>
       )}
 
-      {rec.status === 'not_needed' && (
-        <p className={styles.reportStatement}>{rec.justification}</p>
-      )}
-
-      {rec.status === 'proposed' && (
+      {rec && (
         <div className={styles.recGrid}>
           <div className={styles.recBlock}>
-            <h4 className={styles.packageBlockTitle}>Proposed Actions (Human-Executed Only)</h4>
-            <ol className={styles.reportList}>
-              {rec.proposed_actions.map((action) => (
-                <li key={action.id} className={styles.reportItem}>
-                  <div className={styles.reportItemHeader}>
-                    <strong className={styles.reportStatement}>{action.title}</strong>
-                    <code className={styles.groupMeta} translate="no">
-                      {action.target_component}
-                    </code>
-                  </div>
-                  <p className={styles.reportSubtext}>{action.description}</p>
-                  {action.read_only_instruction && (
-                    <p className={styles.reportSubtext}>
-                      <strong>Read-only reference:</strong>{' '}
-                      <code className={styles.mono}>{action.read_only_instruction}</code>
-                    </p>
-                  )}
-                </li>
-              ))}
-            </ol>
+            <h4 className={styles.packageBlockTitle}>
+              Proposed Remediation (Human-Executed Only)
+            </h4>
+            <p className={styles.reportStatement}>{rec.proposed_remediation}</p>
             <p className={styles.reportSubtext}>
               <strong>Justification:</strong> {rec.justification}
             </p>
+            <h5 className={styles.subHeading}>Ordered Steps</h5>
+            <ol className={styles.packageCompactList}>
+              {rec.ordered_steps.map((step, idx) => (
+                <li key={idx}>{step}</li>
+              ))}
+            </ol>
           </div>
 
           <div className={styles.recBlock}>
             <h4 className={styles.packageBlockTitle}>Impact, Prerequisites &amp; Risks</h4>
             <p className={styles.reportSubtext}>
-              <strong>Expected impact:</strong> {rec.expected_impact || 'Unavailable'}
+              <strong>Expected impact:</strong> {rec.impact}
             </p>
             <p className={styles.reportSubtext}>
               <strong>Affected components:</strong>{' '}
-              {rec.affected_components.length > 0 ? (
-                rec.affected_components.map((c, idx) => (
-                  <span key={c}>
-                    {idx > 0 ? ', ' : ''}
-                    <code className={styles.mono} translate="no">
-                      {c}
-                    </code>
-                  </span>
-                ))
-              ) : (
-                'None listed'
-              )}
+              {rec.affected_components.map((c, idx) => (
+                <span key={c}>
+                  {idx > 0 ? ', ' : ''}
+                  <code className={styles.mono} translate="no">
+                    {c}
+                  </code>
+                </span>
+              ))}
             </p>
             {rec.prerequisites.length > 0 && (
               <>
@@ -398,71 +372,68 @@ export function RemediationRecommendationSection({
                 </ul>
               </>
             )}
-            {rec.risks_and_mitigations.length > 0 && (
-              <>
-                <h5 className={styles.subHeading}>Risks &amp; Mitigations</h5>
-                <ul className={styles.packageCompactList}>
-                  {rec.risks_and_mitigations.map((item, idx) => (
-                    <li key={idx}>
-                      <strong>{item.risk}</strong> — {item.mitigation}
-                    </li>
-                  ))}
-                </ul>
-              </>
-            )}
+            <h5 className={styles.subHeading}>Risks &amp; Mitigations</h5>
+            <ul className={styles.packageCompactList}>
+              {rec.risks_and_mitigations.map((item, idx) => (
+                <li key={idx}>
+                  <strong>{item.risk}</strong> — {item.mitigation}
+                </li>
+              ))}
+            </ul>
           </div>
 
           <div className={styles.recBlock}>
-            <h4 className={styles.packageBlockTitle}>Validation Checklist &amp; Success Criteria</h4>
-            {rec.validation_checklist.length > 0 ? (
-              <ul className={styles.packageCompactList}>
-                {rec.validation_checklist.map((item, idx) => (
-                  <li key={idx}>{item}</li>
-                ))}
-              </ul>
-            ) : (
-              <p className={styles.evidenceHint}>No validation steps listed.</p>
-            )}
-            {rec.success_criteria.length > 0 && (
-              <>
-                <h5 className={styles.subHeading}>Success Criteria</h5>
-                <ul className={styles.packageCompactList}>
-                  {rec.success_criteria.map((item, idx) => (
-                    <li key={idx}>{item}</li>
-                  ))}
-                </ul>
-              </>
-            )}
+            <h4 className={styles.packageBlockTitle}>Validation Checks (Read-Only)</h4>
+            <ul className={styles.packageCompactList}>
+              {rec.validation_checks.map((item, idx) => (
+                <li key={idx}>
+                  <code className={styles.mono} translate="no">
+                    {item.check}
+                  </code>{' '}
+                  — <strong>Success:</strong> {item.success_criteria}{' '}
+                  <span className={styles.modeTag}>read_only</span>
+                </li>
+              ))}
+            </ul>
           </div>
 
           <div className={styles.recBlock}>
             <h4 className={styles.packageBlockTitle}>Rollback Conditions &amp; Procedure</h4>
-            {rec.rollback_conditions.length > 0 ? (
-              <ul className={styles.packageCompactList}>
-                {rec.rollback_conditions.map((item, idx) => (
-                  <li key={idx}>{item}</li>
-                ))}
-              </ul>
-            ) : (
-              <p className={styles.evidenceHint}>No rollback conditions listed.</p>
-            )}
-            {rec.rollback_procedure.length > 0 && (
-              <>
-                <h5 className={styles.subHeading}>Proposed Rollback Steps</h5>
-                <ol className={styles.packageCompactList}>
-                  {rec.rollback_procedure.map((item, idx) => (
-                    <li key={idx}>{item}</li>
-                  ))}
-                </ol>
-              </>
-            )}
+            <ul className={styles.packageCompactList}>
+              {rec.rollback_conditions.map((item, idx) => (
+                <li key={idx}>{item}</li>
+              ))}
+            </ul>
+            <h5 className={styles.subHeading}>Proposed Rollback Steps</h5>
+            <ol className={styles.packageCompactList}>
+              {rec.rollback_procedure.map((item, idx) => (
+                <li key={idx}>{item}</li>
+              ))}
+            </ol>
           </div>
         </div>
       )}
 
       <p className={styles.evidenceHint}>
-        Human approval required outside CausalChain. Automated execution status:{' '}
-        <code className={styles.mono}>executed=false</code>.
+        {pkg.approvalPackage ? (
+          <>
+            Approval package{' '}
+            <code className={styles.mono} translate="no">
+              {pkg.approvalPackage.package_id}
+            </code>{' '}
+            · status{' '}
+            <code className={styles.mono} translate="no">
+              {pkg.approvalPackage.status}
+            </code>{' '}
+            · <code className={styles.mono}>human_approval_required=true</code> ·{' '}
+            <code className={styles.mono}>execution_allowed=false</code>.
+          </>
+        ) : (
+          <>
+            Human approval required outside CausalChain.{' '}
+            <code className={styles.mono}>execution_allowed=false</code>.
+          </>
+        )}
       </p>
     </article>
   );
@@ -597,7 +568,11 @@ export function HumanReviewGate({
           <code className={styles.mono} translate="no">
             {report.tracking_id}
           </code>{' '}
-          (<code className={styles.mono} translate="no">{report.investigation_id.slice(0, 12)}</code>)
+          (
+          <code className={styles.mono} translate="no">
+            {report.investigation_id.slice(0, 12)}
+          </code>
+          )
         </legend>
 
         <div className={styles.decisionGrid}>
@@ -628,9 +603,11 @@ export function HumanReviewGate({
         </div>
 
         <div className={styles.evidenceInputGroup}>
-          <label htmlFor={`reviewer-comment-${report.investigation_id}`} className={styles.evidenceLabel}>
-            Reviewer comments{' '}
-            {decisionRequiresComment(selected) ? '(required)' : '(optional)'}
+          <label
+            htmlFor={`reviewer-comment-${report.investigation_id}`}
+            className={styles.evidenceLabel}
+          >
+            Reviewer comments {decisionRequiresComment(selected) ? '(required)' : '(optional)'}
           </label>
           <textarea
             id={`reviewer-comment-${report.investigation_id}`}
@@ -681,8 +658,7 @@ export function HumanReviewGate({
             data-review-confirm="true"
           >
             <p className={styles.reportStatement}>
-              Confirm local decision:{' '}
-              <strong>{formatReviewDecisionLabel(selected)}</strong> for{' '}
+              Confirm local decision: <strong>{formatReviewDecisionLabel(selected)}</strong> for{' '}
               <code className={styles.mono} translate="no">
                 {report.tracking_id}
               </code>{' '}
@@ -726,17 +702,15 @@ export function HumanReviewGate({
   );
 }
 
-function formatTokenValue(value: number | null | undefined): string {
-  return typeof value === 'number' ? String(value) : 'Unavailable';
+function formatTokenValue(value: number | null | undefined, reported: boolean): string {
+  if (!reported || typeof value !== 'number') return 'Unavailable';
+  return String(value);
 }
 
-export function InvestigationTraceCard({
-  report,
-  usage,
-}: {
-  report: AnyInvestigationReport;
-  usage: TokenUsage | null | undefined;
-}) {
+export function InvestigationTraceCard({ provenance }: { provenance: ReviewPackageProvenance }) {
+  const usage = provenance.usage;
+  const reported = Boolean(usage?.tokensReported);
+
   return (
     <article
       id="stage-trace"
@@ -752,16 +726,18 @@ export function InvestigationTraceCard({
         <span className={styles.sectionMeta}>
           Model:{' '}
           <code className={styles.mono} translate="no">
-            {report.model.provider}/{report.model.model}
+            {provenance.provider}/{provenance.model}
           </code>
         </span>
       </div>
 
       <div className={styles.evidenceColumns}>
         <div className={styles.packageBlock}>
-          <h4 className={styles.packageBlockTitle}>Tool Calls ({report.model.tool_calls.length})</h4>
+          <h4 className={styles.packageBlockTitle}>
+            Tool Calls ({provenance.toolCalls.length})
+          </h4>
           <ul className={styles.toolCallList}>
-            {report.model.tool_calls.map((call, idx) => (
+            {provenance.toolCalls.map((call, idx) => (
               <li
                 key={`${call.tool_name}-${call.evidence_ref}-${idx}`}
                 className={styles.toolCallItem}
@@ -781,26 +757,26 @@ export function InvestigationTraceCard({
             <div className={styles.kvRow}>
               <dt>Prompt tokens</dt>
               <dd className={styles.mono} data-token-prompt="true">
-                {usage ? formatTokenValue(usage.prompt_tokens) : 'Unavailable'}
+                {formatTokenValue(usage?.promptTokens, reported)}
               </dd>
             </div>
             <div className={styles.kvRow}>
               <dt>Completion tokens</dt>
               <dd className={styles.mono} data-token-completion="true">
-                {usage ? formatTokenValue(usage.completion_tokens) : 'Unavailable'}
+                {formatTokenValue(usage?.completionTokens, reported)}
               </dd>
             </div>
             <div className={styles.kvRow}>
               <dt>Total tokens</dt>
               <dd className={styles.mono} data-token-total="true">
-                {usage ? formatTokenValue(usage.total_tokens) : 'Unavailable'}
+                {formatTokenValue(usage?.totalTokens, reported)}
               </dd>
             </div>
           </dl>
           <p className={styles.evidenceHint}>
-            {usage
-              ? 'Values reported by the investigator response.'
-              : 'Token usage was not reported by the backend for this run.'}
+            {reported
+              ? 'Provider-reported token counts.'
+              : 'Unavailable — provider did not report token counts for every attempt; null values are never coerced to zero.'}
           </p>
         </div>
       </div>
