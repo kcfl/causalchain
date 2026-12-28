@@ -67,6 +67,33 @@ describe('reviewDecision local storage', () => {
     expect(loadLocalReviewDecision('CC-A', 'inv-1').decision).toBe('pending');
   });
 
+  it('blocks loading or saving approved decisions when allowApproved is false', () => {
+    saveLocalReviewDecision({
+      decision: 'approved',
+      comment: 'Stale approval.',
+      decidedAt: '2026-12-28T10:00:00Z',
+      persistence: 'local_only',
+      trackingId: 'CC-WITHHELD',
+      investigationId: 'inv-w-1',
+    });
+    expect(
+      loadLocalReviewDecision('CC-WITHHELD', 'inv-w-1', { allowApproved: false }).decision,
+    ).toBe('pending');
+    expect(
+      saveLocalReviewDecision(
+        {
+          decision: 'approved',
+          comment: 'Should fail.',
+          decidedAt: '2026-12-28T10:01:00Z',
+          persistence: 'local_only',
+          trackingId: 'CC-WITHHELD',
+          investigationId: 'inv-w-2',
+        },
+        { allowApproved: false },
+      ),
+    ).toBe(false);
+  });
+
   it('removes empty pending entries on reset', () => {
     saveLocalReviewDecision({
       decision: 'rejected',

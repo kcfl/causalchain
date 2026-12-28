@@ -30,7 +30,26 @@ describe('PipelineBoard', () => {
     expect(screen.getByText('Tracking worker')).toBeInTheDocument();
     expect(screen.getByText('Tracking page')).toBeInTheDocument();
     expect(screen.getByText('Unreachable')).toBeInTheDocument();
+    expect(screen.getByText('failures unavailable')).toBeInTheDocument();
+    expect(screen.queryByText(/probe failures total/i)).toBeNull();
     expect(screen.queryByRole('button', { name: /pause worker|stop redis|pause publisher|reset demo/i })).toBeNull();
+
+    // Verify populated worker failures_total displays 'projection failures total'
+    const withFailures = structuredClone(WORKER_DOWN_HEALTH);
+    withFailures.worker_probe.failures_total = 3;
+    render(
+      <PipelineBoard
+        systemKind="healthy"
+        redisHealthy={true}
+        pipelineKind="live"
+        health={withFailures}
+        pipelineError={null}
+        lastSuccessAt={new Date('2026-12-28T10:20:00Z')}
+        isFetching={false}
+        onRefresh={vi.fn()}
+      />,
+    );
+    expect(screen.getByText('projection failures total')).toBeInTheDocument();
   });
 
   it('shows unavailable placeholders and never coerces missing Redis metrics to zero', () => {

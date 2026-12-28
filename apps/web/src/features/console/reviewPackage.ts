@@ -27,6 +27,7 @@ import {
 import {
   createPendingReviewDecision,
   formatReviewDecisionLabel,
+  isApprovalAllowed,
   type LocalReviewDecision,
 } from './reviewDecision';
 
@@ -101,6 +102,7 @@ export interface ReviewPackage {
   recommendationStatus: RecommendationStatus | null;
   withheldReason: string | null;
   recommendation: RemediationRecommendationV2 | null;
+  canApproveRecommendation: boolean;
   approvalPackage: ApprovalPackageV2 | null;
   alert: StaleTrackingAlert;
   provenance: ReviewPackageProvenance;
@@ -328,6 +330,16 @@ export function buildReviewPackage(
   }
 
   const isV2 = isInvestigationReportV2(report);
+  const canApproveRecommendation = isApprovalAllowed({
+    schemaVersion: report.schema_version,
+    recommendationStatus: isV2 ? report.recommendation_status : null,
+    hasRecommendation: isV2 ? report.recommendation !== null : false,
+  });
+  if (!canApproveRecommendation && reviewDecision?.decision === 'approved') {
+    throw new Error(
+      `Refusing to attach approved decision for ${report.tracking_id}: withheld or missing recommendations cannot be approved.`,
+    );
+  }
   const citedRefSet = new Set<string>();
   const findings: ReviewPackageFinding[] = report.findings.map((finding) => {
     for (const ref of finding.evidence_refs) citedRefSet.add(ref);
@@ -432,6 +444,7 @@ export function buildReviewPackage(
     recommendationStatus: isV2 ? report.recommendation_status : null,
     withheldReason: isV2 ? report.withheld_reason : null,
     recommendation: isV2 ? report.recommendation : null,
+    canApproveRecommendation,
     approvalPackage: isV2 ? report.approval_package : null,
     alert: report.alert,
     provenance,
@@ -727,9 +740,14 @@ export function formatReviewPackageMarkdown(
     lines.push(`- **Elapsed time:** ${inlineCode(elapsedText)}`);
   }
 
-  if (pkg.provenance.usage && pkg.provenance.usage.tokensReported) {
+  if (pkg.provenance.usage) {
+    const u = pkg.provenance.usage;
+    const anyReported =
+      u.promptTokens !== null || u.completionTokens !== null || u.totalTokens !== null;
     lines.push(
-      `- **Token usage:** prompt=${inlineCode(formatTokenCount(pkg.provenance.usage.promptTokens))}, completion=${inlineCode(formatTokenCount(pkg.provenance.usage.completionTokens))}, total=${inlineCode(formatTokenCount(pkg.provenance.usage.totalTokens))}`,
+      anyReported
+        ? `- **Token usage${u.tokensReported ? '' : ' (incomplete)'}:** prompt=${inlineCode(formatTokenCount(u.promptTokens))}, completion=${inlineCode(formatTokenCount(u.completionTokens))}, total=${inlineCode(formatTokenCount(u.totalTokens))}`
+        : '- **Token usage:** Unavailable',
     );
   } else {
     lines.push('- **Token usage:** Unavailable');
@@ -742,8 +760,15 @@ export function formatReviewPackageMarkdown(
       lines.push('- **Provider attempts:**');
       for (const attempt of pkg.provenance.attempts) {
         const errorCode = attempt.error_code === null ? 'null' : attempt.error_code;
+        const attemptTokens =
+          'prompt_tokens' in attempt &&
+          (attempt.prompt_tokens !== null ||
+            attempt.completion_tokens !== null ||
+            attempt.total_tokens !== null)
+            ? `, tokens(prompt=${inlineCode(formatTokenCount(attempt.prompt_tokens))}, completion=${inlineCode(formatTokenCount(attempt.completion_tokens))}, total=${inlineCode(formatTokenCount(attempt.total_tokens))})`
+            : '';
         lines.push(
-          `  - ${inlineCode(`${attempt.provider}/${attempt.model}`)}: ${inlineCode(attempt.status)} (error_code=${inlineCode(errorCode)}) — ${inlineCode(formatPlainLatencyMs(attempt.duration_ms))}`,
+          `  - ${inlineCode(`${attempt.provider}/${attempt.model}`)}: ${inlineCode(attempt.status)} (error_code=${inlineCode(errorCode)}${attemptTokens}) — ${inlineCode(formatPlainLatencyMs(attempt.duration_ms))}`,
         );
       }
     }
@@ -829,6 +854,11 @@ export function buildApprovalPackageJson(
   ) {
     throw new Error(
       `Refusing to export JSON approval package: report ${report.tracking_id} does not match package ${pkg.trackingId}.`,
+    );
+  }
+  if (!pkg.canApproveRecommendation && pkg.reviewDecision.decision === 'approved') {
+    throw new Error(
+      `Refusing to export JSON approval package: withheld or missing recommendation for ${pkg.trackingId} cannot be approved.`,
     );
   }
   return {

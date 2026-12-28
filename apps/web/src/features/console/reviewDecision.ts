@@ -70,9 +70,19 @@ function readAllStoredDecisions(): Record<string, LocalReviewDecision> {
   }
 }
 
+export function isApprovalAllowed(params: {
+  schemaVersion: '1' | '2';
+  recommendationStatus: 'proposed' | 'withheld' | null;
+  hasRecommendation: boolean;
+}): boolean {
+  if (params.schemaVersion === '1') return true;
+  return params.recommendationStatus === 'proposed' && params.hasRecommendation;
+}
+
 export function loadLocalReviewDecision(
   trackingId: string,
   investigationId: string,
+  options?: { allowApproved?: boolean },
 ): LocalReviewDecision {
   const fallback = createPendingReviewDecision(trackingId, investigationId);
   if (typeof window === 'undefined') return fallback;
@@ -88,6 +98,9 @@ export function loadLocalReviewDecision(
   ) {
     return fallback;
   }
+  if (options?.allowApproved === false && entry.decision === 'approved') {
+    return fallback;
+  }
   return {
     decision: entry.decision as ReviewDecisionStatus,
     comment: entry.comment,
@@ -98,7 +111,13 @@ export function loadLocalReviewDecision(
   };
 }
 
-export function saveLocalReviewDecision(record: LocalReviewDecision): boolean {
+export function saveLocalReviewDecision(
+  record: LocalReviewDecision,
+  options?: { allowApproved?: boolean },
+): boolean {
+  if (options?.allowApproved === false && record.decision === 'approved') {
+    return false;
+  }
   if (typeof window === 'undefined') return false;
   try {
     const existing = readAllStoredDecisions();

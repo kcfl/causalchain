@@ -1312,9 +1312,10 @@ describe('ConsolePage', () => {
         screen.getByText(workerUnreachableFixture.diagnosis.root_cause),
       ).toBeInTheDocument();
     });
+    expect(document.querySelector('[data-diagnosis-basis="observed_probe_failure"]')).toBeInTheDocument();
     expect(
-      document.querySelector('[data-diagnosis-basis="observed_probe_failure"]'),
-    ).toBeInTheDocument();
+      document.querySelector('[data-causal-citation-raw="ev-2:data.worker_probe.status"]'),
+    ).toHaveTextContent('ev-2:data.worker_probe.status = "unavailable"');
 
     // No mutating remediation controls exist anywhere
     expect(screen.queryByRole('button', { name: /execute fix|apply changes|restart worker/i })).toBeNull();
@@ -1422,6 +1423,8 @@ describe('ConsolePage', () => {
       screen.getByText('No remediation proposed: tracking projection is caught up (false alarm).'),
     ).toBeInTheDocument();
     expect(screen.getByText('None confirmed from the collected evidence.')).toBeInTheDocument();
+    expect(document.querySelector('[data-withheld-approval-lock="true"]')).toBeInTheDocument();
+    expect(screen.getByRole('radio', { name: /Approve recommendation/i })).toBeDisabled();
 
     fireEvent.change(screen.getByLabelText('Investigation Tracking ID'), {
       target: { value: 'CC-L2-UNKNOWN-04' },

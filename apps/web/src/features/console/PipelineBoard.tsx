@@ -192,7 +192,7 @@ export function PipelineBoard({
           ? String(workerProbe.failures_total)
           : '–',
       unit: workerProbe?.failures_total !== null && workerProbe?.failures_total !== undefined
-        ? 'probe failures total'
+        ? 'projection failures total'
         : 'failures unavailable',
       tone: stale && hasHealth ? 'wait' : workerInfo.tone,
       state: stale && hasHealth ? `Stale · ${workerInfo.state}` : workerInfo.state,

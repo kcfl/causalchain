@@ -442,18 +442,23 @@ export function RemediationRecommendationSection({
 export function HumanReviewGate({
   report,
   decision,
+  canApprove,
   disabled,
   scopeNotice,
   onSaveDecision,
 }: {
   report: AnyInvestigationReport;
   decision: LocalReviewDecision;
+  canApprove: boolean;
   disabled: boolean;
   scopeNotice: string | null;
   onSaveDecision: (next: LocalReviewDecision) => boolean;
 }) {
+  const defaultChoice: ReviewDecisionStatus = canApprove ? 'approved' : 'revision_requested';
   const [selected, setSelected] = useState<ReviewDecisionStatus>(
-    decision.decision === 'pending' ? 'approved' : decision.decision,
+    decision.decision === 'pending' || (!canApprove && decision.decision === 'approved')
+      ? defaultChoice
+      : decision.decision,
   );
   const [comment, setComment] = useState(decision.comment);
   const [pendingConfirm, setPendingConfirm] = useState(false);
@@ -462,6 +467,12 @@ export function HumanReviewGate({
 
   const handleRequestConfirm = () => {
     if (disabled) return;
+    if (!canApprove && selected === 'approved') {
+      setValidationError(
+        'Withheld or missing recommendations cannot be approved. Reject or request revision with a comment.',
+      );
+      return;
+    }
     if (decisionRequiresComment(selected) && comment.trim().length === 0) {
       setValidationError(
         `Add a reviewer comment explaining why you chose ${formatReviewDecisionLabel(selected)}.`,
@@ -473,6 +484,13 @@ export function HumanReviewGate({
   };
 
   const handleConfirm = () => {
+    if (!canApprove && selected === 'approved') {
+      setPendingConfirm(false);
+      setValidationError(
+        'Withheld or missing recommendations cannot be approved. Reject or request revision with a comment.',
+      );
+      return;
+    }
     const saved = onSaveDecision({
       decision: selected,
       comment: comment.trim(),
@@ -498,18 +516,21 @@ export function HumanReviewGate({
       trackingId: report.tracking_id,
       investigationId: report.investigation_id,
     });
-    setSelected('approved');
+    setSelected(defaultChoice);
     setComment('');
     setPendingConfirm(false);
     setValidationError(null);
     setStorageNotice('Decision reset to pending review (local-only).');
   };
 
-  const options: { value: ReviewDecisionStatus; label: string; hint: string }[] = [
+  const options: { value: ReviewDecisionStatus; label: string; hint: string; blocked?: boolean }[] = [
     {
       value: 'approved',
       label: 'Approve recommendation',
-      hint: 'Human concurs with the documented next step or proposal.',
+      hint: canApprove
+        ? 'Human concurs with the documented next step or proposal.'
+        : 'Unavailable because the recommendation was withheld or absent.',
+      blocked: !canApprove,
     },
     {
       value: 'rejected',
@@ -562,6 +583,13 @@ export function HumanReviewGate({
         </p>
       )}
 
+      {!canApprove && (
+        <p className={styles.packageWarning} role="note" data-withheld-approval-lock="true">
+          Recommendation is withheld or absent — approval is disabled. Use Reject or Request
+          revision with a comment.
+        </p>
+      )}
+
       <fieldset className={styles.reviewFieldset} disabled={disabled}>
         <legend className={styles.evidenceLabel}>
           Review decision for{' '}
@@ -581,14 +609,16 @@ export function HumanReviewGate({
               key={option.value}
               className={`${styles.decisionOption} ${
                 selected === option.value ? styles.decisionOptionSelected : ''
-              }`}
+              } ${option.blocked ? styles.decisionOptionDisabled : ''}`}
             >
               <input
                 type="radio"
                 name={`review-decision-${report.investigation_id}`}
                 value={option.value}
                 checked={selected === option.value}
+                disabled={disabled || Boolean(option.blocked)}
                 onChange={() => {
+                  if (option.blocked) return;
                   setSelected(option.value);
                   setPendingConfirm(false);
                   if (validationError) setValidationError(null);
@@ -702,14 +732,18 @@ export function HumanReviewGate({
   );
 }
 
-function formatTokenValue(value: number | null | undefined, reported: boolean): string {
-  if (!reported || typeof value !== 'number') return 'Unavailable';
-  return String(value);
+function formatTokenValue(value: number | null | undefined): string {
+  return typeof value === 'number' ? String(value) : 'Unavailable';
 }
 
 export function InvestigationTraceCard({ provenance }: { provenance: ReviewPackageProvenance }) {
   const usage = provenance.usage;
   const reported = Boolean(usage?.tokensReported);
+  const attemptsWithTokens = (provenance.attempts ?? []).filter(
+    (a) =>
+      'prompt_tokens' in a &&
+      (a.prompt_tokens !== null || a.completion_tokens !== null || a.total_tokens !== null),
+  );
 
   return (
     <article
@@ -757,26 +791,43 @@ export function InvestigationTraceCard({ provenance }: { provenance: ReviewPacka
             <div className={styles.kvRow}>
               <dt>Prompt tokens</dt>
               <dd className={styles.mono} data-token-prompt="true">
-                {formatTokenValue(usage?.promptTokens, reported)}
+                {formatTokenValue(usage?.promptTokens)}
               </dd>
             </div>
             <div className={styles.kvRow}>
               <dt>Completion tokens</dt>
               <dd className={styles.mono} data-token-completion="true">
-                {formatTokenValue(usage?.completionTokens, reported)}
+                {formatTokenValue(usage?.completionTokens)}
               </dd>
             </div>
             <div className={styles.kvRow}>
               <dt>Total tokens</dt>
               <dd className={styles.mono} data-token-total="true">
-                {formatTokenValue(usage?.totalTokens, reported)}
+                {formatTokenValue(usage?.totalTokens)}
               </dd>
             </div>
           </dl>
+          {attemptsWithTokens.length > 0 && !reported && (
+            <ul className={styles.toolCallList} aria-label="Per-attempt token usage">
+              {attemptsWithTokens.map((attempt, idx) => (
+                <li key={`${attempt.provider}-${attempt.model}-${idx}`} className={styles.toolCallItem}>
+                  <code className={`${styles.mono} ${styles.attemptChip}`} translate="no">
+                    {attempt.provider}/{attempt.model} ({attempt.status}): prompt=
+                    {formatTokenValue('prompt_tokens' in attempt ? attempt.prompt_tokens : null)},
+                    completion=
+                    {formatTokenValue(
+                      'completion_tokens' in attempt ? attempt.completion_tokens : null,
+                    )}
+                    , total={formatTokenValue('total_tokens' in attempt ? attempt.total_tokens : null)}
+                  </code>
+                </li>
+              ))}
+            </ul>
+          )}
           <p className={styles.evidenceHint}>
             {reported
               ? 'Provider-reported token counts.'
-              : 'Unavailable — provider did not report token counts for every attempt; null values are never coerced to zero.'}
+              : 'Aggregate total incomplete or unavailable — null values are never coerced to zero.'}
           </p>
         </div>
       </div>

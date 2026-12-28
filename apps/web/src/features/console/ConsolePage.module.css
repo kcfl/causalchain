@@ -1414,6 +1414,15 @@
   background: rgba(92, 200, 255, 0.08);
 }
 
+.decisionOptionDisabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.decisionOptionDisabled:hover {
+  border-color: var(--console-border-strong);
+}
+
 .decisionOption input[type='radio'] {
   margin-top: 3px;
   accent-color: var(--status-healthy);

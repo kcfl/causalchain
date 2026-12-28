@@ -23,6 +23,7 @@ import {
   formatClassificationLabel,
 } from './reviewPackage';
 import {
+  isApprovalAllowed,
   loadLocalReviewDecision,
   saveLocalReviewDecision,
   type LocalReviewDecision,
@@ -190,19 +191,38 @@ export function InvestigationReportSection() {
     setFailedTrackingId(validation.value);
   };
 
+  const canApprove = report
+    ? isApprovalAllowed({
+        schemaVersion: report.schema_version,
+        recommendationStatus: isInvestigationReportV2(report)
+          ? report.recommendation_status
+          : null,
+        hasRecommendation: isInvestigationReportV2(report)
+          ? report.recommendation !== null
+          : false,
+      })
+    : false;
+
   const decisionKey = report ? `${report.tracking_id}::${report.investigation_id}` : null;
   const activeDecision = useMemo(() => {
     if (!report || !decisionKey) return null;
-    return (
-      decisionMap[decisionKey] ??
-      loadLocalReviewDecision(report.tracking_id, report.investigation_id)
-    );
-  }, [decisionKey, decisionMap, report]);
+    const inMem = decisionMap[decisionKey];
+    if (inMem && (canApprove || inMem.decision !== 'approved')) {
+      return inMem;
+    }
+    return loadLocalReviewDecision(report.tracking_id, report.investigation_id, {
+      allowApproved: canApprove,
+    });
+  }, [canApprove, decisionKey, decisionMap, report]);
 
   const handleSaveDecision = (next: LocalReviewDecision): boolean => {
+    if (!canApprove && next.decision === 'approved') {
+      return false;
+    }
+    const saved = saveLocalReviewDecision(next, { allowApproved: canApprove });
     const key = `${next.trackingId}::${next.investigationId}`;
     setDecisionMap((prev) => ({ ...prev, [key]: next }));
-    return saveLocalReviewDecision(next);
+    return saved;
   };
 
   const reviewPackageResult = useMemo(() => {
@@ -1047,6 +1067,42 @@ export function InvestigationReportSection() {
                       </code>
                       <span className={styles.reportSubtext}>{step.observation}</span>
                       {renderRefButtons(step.evidence_refs)}
+                      {step.field_paths.length > 0 && (
+                        <ul className={styles.citationList} aria-label={`Step ${step.step} field values`}>
+                          {step.field_paths.map((rawCitation, idx) => {
+                            const resolved = resolveFieldCitation(
+                              rawCitation,
+                              step.evidence_refs,
+                              report.evidence,
+                            );
+                            const displayValue = resolved.found
+                              ? formatCitationValue(resolved.value)
+                              : (resolved.error ?? 'not found');
+                            return (
+                              <li
+                                key={`${rawCitation}-${idx}`}
+                                className={styles.citationItem}
+                                data-causal-citation-raw={rawCitation}
+                              >
+                                <code className={styles.mono} translate="no">
+                                  {resolved.refId && resolved.path
+                                    ? `${resolved.refId}:${resolved.path}`
+                                    : rawCitation}
+                                </code>{' '}
+                                <span className={styles.citationEq}>=</span>{' '}
+                                <code
+                                  className={`${styles.mono} ${
+                                    resolved.found ? styles.citationValue : styles.citationMissing
+                                  }`}
+                                  translate="no"
+                                >
+                                  {displayValue}
+                                </code>
+                              </li>
+                            );
+                          })}
+                        </ul>
+                      )}
                     </li>
                   ))}
                 </ol>
@@ -1195,6 +1251,7 @@ export function InvestigationReportSection() {
               key={`${report.tracking_id}::${report.investigation_id}`}
               report={report}
               decision={activeDecision}
+              canApprove={canApprove}
               disabled={isRunning || isCrossShipmentFailure}
               scopeNotice={
                 isCrossShipmentFailure

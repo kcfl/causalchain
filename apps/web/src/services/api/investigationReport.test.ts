@@ -558,6 +558,42 @@ describe('runInvestigation', () => {
       expect(backlogParsed.usage.total_tokens).toBeNull();
     }
 
+    // Reject inconsistent aggregate token totals / tokens_reported flag
+    const badTokenSum = structuredClone(workerUnreachableFixture);
+    badTokenSum.usage.total_tokens = 99999;
+    expect(parseInvestigationReport(badTokenSum)).toBeNull();
+
+    const badTokensFlag = structuredClone(publicationBacklogFixture);
+    badTokensFlag.usage.tokens_reported = true;
+    expect(parseInvestigationReport(badTokensFlag)).toBeNull();
+
+    // Accept partial aggregate when one attempt reports tokens and another omits them
+    const partialTokens = structuredClone(workerUnreachableFixture);
+    partialTokens.usage.attempts = [
+      {
+        provider: 'gemini',
+        model: 'gemini-3.8-flash',
+        status: 'failed',
+        error_code: 'http_429',
+        duration_ms: 40,
+        prompt_tokens: null,
+        completion_tokens: null,
+        total_tokens: null,
+      },
+      partialTokens.usage.attempts[0]!,
+    ] as typeof partialTokens.usage.attempts;
+    (partialTokens.usage as Record<string, unknown>).prompt_tokens = null;
+    (partialTokens.usage as Record<string, unknown>).completion_tokens = null;
+    (partialTokens.usage as Record<string, unknown>).total_tokens = null;
+    partialTokens.usage.tokens_reported = false;
+    const parsedPartial = parseInvestigationReport(partialTokens);
+    expect(parsedPartial?.schema_version).toBe('2');
+    if (parsedPartial?.schema_version === '2') {
+      expect(parsedPartial.usage.tokens_reported).toBe(false);
+      expect(parsedPartial.usage.total_tokens).toBeNull();
+      expect(parsedPartial.usage.attempts[1]?.total_tokens).toBe(2260);
+    }
+
     // Reject execution_allowed: true
     const badExec = structuredClone(workerUnreachableFixture);
     (badExec.approval_package as { execution_allowed: boolean }).execution_allowed = true;

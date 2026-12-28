@@ -12,6 +12,7 @@ import {
 } from './reviewPackage';
 import workerUnreachableFixture from '../../test-fixtures/level2/incident_worker_unreachable.json';
 import publicationBacklogFixture from '../../test-fixtures/level2/incident_publication_backlog.json';
+import falseAlarmFixture from '../../test-fixtures/level2/false_alarm_caught_up.json';
 
 function makeReport(overrides?: Partial<InvestigationReport>): InvestigationReport {
   return {
@@ -364,7 +365,28 @@ describe('reviewPackage', () => {
       buildReviewPackage(v2Report, { ...decision, trackingId: 'CC-SHIP-B' }),
     ).toThrow(/Refusing to attach review decision/);
 
-    // Verify tokens_reported: false exports Unavailable and preserves nulls
+    // Refuse approving a withheld recommendation in reviewPackage builder and JSON export
+    const withheldReport = parseInvestigationReport(falseAlarmFixture);
+    expect(withheldReport?.schema_version).toBe('2');
+    if (!withheldReport || withheldReport.schema_version !== '2') return;
+    expect(() =>
+      buildReviewPackage(withheldReport, {
+        ...decision,
+        decision: 'approved',
+        trackingId: withheldReport.tracking_id,
+        investigationId: withheldReport.investigation_id,
+      }),
+    ).toThrow(/withheld or missing recommendations cannot be approved/i);
+
+    const withheldPkg = buildReviewPackage(withheldReport);
+    expect(() =>
+      buildApprovalPackageJson(
+        { ...withheldPkg, reviewDecision: { ...withheldPkg.reviewDecision, decision: 'approved' } },
+        withheldReport,
+      ),
+    ).toThrow(/withheld or missing recommendation/i);
+
+    // Verify tokens_reported: false exports Unavailable and preserves nulls + per-attempt counts
     const backlogReport = parseInvestigationReport(publicationBacklogFixture);
     expect(backlogReport?.schema_version).toBe('2');
     if (!backlogReport || backlogReport.schema_version !== '2') return;

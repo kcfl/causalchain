@@ -1269,6 +1269,27 @@ function parseReportV2(value: Record<string, unknown>): InvestigationReportV2 | 
     attempts.push(parsedAttempt);
   }
 
+  const promptTokens = (usage.prompt_tokens ?? null) as number | null;
+  const completionTokens = (usage.completion_tokens ?? null) as number | null;
+  const totalTokens = (usage.total_tokens ?? null) as number | null;
+  const sumOrNull = (values: (number | null)[]): number | null =>
+    values.every((v): v is number => v !== null)
+      ? values.reduce((acc, v) => acc + v, 0)
+      : null;
+  const expectedPrompt = sumOrNull(attempts.map((a) => a.prompt_tokens));
+  const expectedCompletion = sumOrNull(attempts.map((a) => a.completion_tokens));
+  const expectedTotal = sumOrNull(attempts.map((a) => a.total_tokens));
+  const expectedReported =
+    expectedPrompt !== null && expectedCompletion !== null && expectedTotal !== null;
+  if (
+    promptTokens !== expectedPrompt ||
+    completionTokens !== expectedCompletion ||
+    totalTokens !== expectedTotal ||
+    usage.tokens_reported !== expectedReported
+  ) {
+    return null;
+  }
+
   const toolCalls: ToolCallRecordV2[] = [];
   for (const item of usage.tool_calls) {
     const parsedTc = parseToolCallV2(item, knownRefs);

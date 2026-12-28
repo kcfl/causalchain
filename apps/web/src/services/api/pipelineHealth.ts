@@ -17,8 +17,8 @@ export interface PipelineProjectionsHealth {
 
 export interface RedisConsumerDetail {
   name: string;
-  pending: number;
-  idle_ms: number;
+  pending: number | null;
+  idle_ms: number | null;
 }
 
 export interface PipelineRedisConsumerGroupHealth {
@@ -147,15 +147,15 @@ function parseConsumerDetails(value: unknown): RedisConsumerDetail[] | undefined
     if (
       !isRecord(item) ||
       !isNonEmptyString(item.name) ||
-      !isNonNegInt(item.pending) ||
-      !isNonNegInt(item.idle_ms)
+      !isNullableNonNegInt(item.pending ?? null) ||
+      !isNullableNonNegInt(item.idle_ms ?? null)
     ) {
       return undefined;
     }
     details.push({
       name: item.name,
-      pending: item.pending,
-      idle_ms: item.idle_ms,
+      pending: (item.pending ?? null) as number | null,
+      idle_ms: (item.idle_ms ?? null) as number | null,
     });
   }
   return details;
