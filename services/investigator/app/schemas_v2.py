@@ -466,6 +466,144 @@ def derive_v2_signals(
     }
 
 
+_TRACKING_CANDIDATE_PATHS = (
+    "status",
+    "http_status",
+    "error_code",
+    "data.comparison.accepted_sequence",
+    "data.comparison.projected_sequence",
+    "data.comparison.projection_lag_events",
+    "data.comparison.projection_caught_up",
+    "data.accepted",
+    "data.accepted.sequence",
+    "data.accepted.event_type",
+    "data.accepted.facility_id",
+    "data.accepted.outbox",
+    "data.accepted.outbox.status",
+    "data.accepted.outbox.published_at",
+    "data.accepted.outbox.last_error",
+    "data.projection",
+    "data.projection.sequence",
+    "data.projection.event_type",
+    "data.projection.facility_id",
+    "data.redis_consumer_group.status",
+    "data.redis_consumer_group.error",
+    "data.redis_consumer_group.pending_entries",
+    "data.redis_consumer_group.lag",
+    "data.redis_consumer_group.consumers",
+)
+
+_PIPELINE_CANDIDATE_PATHS = (
+    "status",
+    "http_status",
+    "error_code",
+    "data.outbox.pending_count",
+    "data.outbox.oldest_pending_age_seconds",
+    "data.outbox.failed_count",
+    "data.projections.total_shipments",
+    "data.projections.projected_shipments",
+    "data.redis_consumer_group.status",
+    "data.redis_consumer_group.error",
+    "data.redis_consumer_group.pending_entries",
+    "data.redis_consumer_group.lag",
+    "data.worker_probe.status",
+    "data.worker_probe.error",
+    "data.worker_probe.failures_total",
+    "data.publisher_probe.status",
+    "data.publisher_probe.error",
+    "data.publisher_probe.failures_total",
+)
+
+
+def _path_exists(root: dict[str, Any], path: str) -> bool:
+    node: Any = root
+    for seg in path.split("."):
+        if isinstance(node, dict) and seg in node:
+            node = node[seg]
+        elif isinstance(node, list) and seg.isdigit() and int(seg) < len(node):
+            node = node[int(seg)]
+        else:
+            return False
+    return True
+
+
+def build_v2_observed_context(evidence_records: list[EvidenceRecordV2]) -> dict[str, Any]:
+    """Derive valid citation paths and factual boundary constraints from collected evidence."""
+    valid_field_paths: list[str] = []
+    for rec in evidence_records:
+        dumped = rec.model_dump(mode="json")
+        candidates = (
+            _TRACKING_CANDIDATE_PATHS
+            if rec.tool_name == ALLOWED_TOOL_NAME
+            else _PIPELINE_CANDIDATE_PATHS
+        )
+        for path in candidates:
+            if _path_exists(dumped, path):
+                valid_field_paths.append(f"{rec.ref_id}:{path}")
+
+    signals = derive_v2_signals(evidence_records)
+    if signals["tracking_status"] != "available":
+        boundary = "tracking_evidence_unavailable_or_missing"
+    elif signals["evidence_conflict"]:
+        boundary = "conflicting_evidence"
+    elif signals["caught_up"] not in {True, False} or (
+        signals["caught_up"] is not True
+        and (not signals["has_accepted"] or signals["outbox_status"] is None)
+    ):
+        boundary = "incomplete_evidence"
+    elif signals["caught_up"] is True:
+        boundary = (
+            "caught_up_with_pipeline_anomaly"
+            if signals["pipeline_anomaly"]
+            else "caught_up_no_pipeline_anomaly"
+        )
+    elif signals["outbox_status"] == "PENDING":
+        boundary = "at_outbox_publication_pending"
+    elif signals["outbox_status"] == "FAILED":
+        boundary = "at_outbox_publication_failed"
+    elif signals["outbox_status"] == "PUBLISHED":
+        boundary = "after_outbox_publication_projection_trailing"
+    else:
+        boundary = "unknown"
+
+    excluded_domains: list[str] = []
+    if signals["caught_up"] is False:
+        if signals["outbox_status"] == "PENDING":
+            excluded_domains.extend(["worker_runtime", "tracking_projection", "stream_transport"])
+        elif signals["outbox_status"] == "PUBLISHED":
+            excluded_domains.append("outbox_publication")
+        if signals["worker_probe_status"] == "healthy" and "worker_runtime" not in excluded_domains:
+            excluded_domains.append("worker_runtime")
+
+    return {
+        "server_derived_context": True,
+        "observed_boundary": boundary,
+        "excluded_incident_domains": excluded_domains,
+        "observed_signals": {
+            "accepted_sequence": signals["accepted_sequence"],
+            "projected_sequence": signals["projected_sequence"],
+            "projection_lag_events": signals["projection_lag_events"],
+            "projection_caught_up": signals["caught_up"],
+            "outbox_status": signals["outbox_status"],
+            "worker_probe_status": signals["worker_probe_status"],
+            "worker_probe_error": signals["worker_probe_error"],
+            "publisher_probe_status": signals["publisher_probe_status"],
+            "publisher_probe_error": signals["publisher_probe_error"],
+            "redis_status": signals["redis_status"],
+            "redis_lag": signals["redis_lag"],
+            "redis_pending": signals["redis_pending"],
+            "outbox_pending_count": signals["outbox_pending_count"],
+            "outbox_failed_count": signals["outbox_failed_count"],
+            "pipeline_anomaly": signals["pipeline_anomaly"],
+        },
+        "valid_field_paths": valid_field_paths,
+        "note": (
+            "Copy causal_chain[].field_paths ONLY from valid_field_paths. "
+            "Observed HTTP probe failures mark failure boundaries, not confirmed process exit."
+        ),
+    }
+
+
 def _parse_iso_utc(raw: Any) -> datetime | None:
     if not isinstance(raw, str) or not raw.strip():
         return None
@@ -972,6 +1110,9 @@ def validate_v2_report_draft(
                     "No independent failed outbox-publisher probe was observed; "
                     "publisher stoppage cannot be confirmed from PENDING outbox rows alone."
                 )
+
+    if draft.detection.classification == "incident" and not draft.diagnosis.causal_chain:
+        raise ValueError("incident_requires_causal_chain")
 
     # Validate recommendation citations, domain alignment, and human-only safety.
     if draft.recommendation is not None:

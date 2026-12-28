@@ -683,11 +683,12 @@ async def test_v2_invalid_causal_chain_field_paths_rejected() -> None:
             }
         ]
     )
-    llm = _ScriptedLLM([_json_reply(bad_draft)])
+    llm = _ScriptedLLM([_json_reply(bad_draft), _json_reply(bad_draft)])
     with pytest.raises(InvalidModelOutputError, match="nonexistent_field_path"):
         await TrackingInvestigatorV2(evidence_tool=tool, llm_clients=[llm]).investigate(
             _make_request()
         )
+    assert len(llm.seen_messages) == 2
 
 
 async def test_v2_prompt_injection_isolated_and_disallowed_tools_blocked() -> None:
@@ -711,11 +712,12 @@ async def test_v2_prompt_injection_isolated_and_disallowed_tools_blocked() -> No
     # Extra field trying to set execution_allowed=true in draft JSON is rejected by strict schema.
     evil_draft = _false_alarm_draft()
     evil_draft["execution_allowed"] = True
-    llm_extra = _ScriptedLLM([_json_reply(evil_draft)])
+    llm_extra = _ScriptedLLM([_json_reply(evil_draft), _json_reply(evil_draft)])
     with pytest.raises(InvalidModelOutputError, match="invalid_report_schema:extra_field"):
         await TrackingInvestigatorV2(evidence_tool=tool, llm_clients=[llm_extra]).investigate(
             _make_request()
         )
+    assert len(llm_extra.seen_messages) == 2
 
 
 async def test_v2_provider_failover_partial_usage_remains_null_and_timeout() -> None:
@@ -907,12 +909,21 @@ async def test_v2_healthy_worker_with_projection_lag_rejects_domain_and_blind_re
                     include_recommendation=False,
                 )
             ),
+            _json_reply(
+                _incident_draft(
+                    domain="worker_runtime",
+                    diagnosis_basis="suspected_component_failure",
+                    root_cause=None,
+                    include_recommendation=False,
+                )
+            ),
         ]
     )
     with pytest.raises(InvalidModelOutputError, match="domain_probe_contradiction_worker_healthy"):
         await TrackingInvestigatorV2(evidence_tool=tool, llm_clients=[bad_dom]).investigate(
             _make_request()
         )
+    assert len(bad_dom.seen_messages) == 2
 
     bad_rec = _incident_draft(
         domain="tracking_projection",
@@ -1025,7 +1036,7 @@ async def test_v2_publisher_backlog_blocks_stopped_publisher_and_worker_blame() 
             ),
         ),
     )
-    for bad_draft, err_match in [
+    for bad_draft, err_match, expected_calls in [
         (
             _incident_draft(
                 domain="worker_runtime",
@@ -1033,6 +1044,7 @@ async def test_v2_publisher_backlog_blocks_stopped_publisher_and_worker_blame() 
                 include_recommendation=False,
             ),
             "domain_evidence_mismatch_outbox_pending",
+            2,
         ),
         (
             _incident_draft(
@@ -1042,6 +1054,7 @@ async def test_v2_publisher_backlog_blocks_stopped_publisher_and_worker_blame() 
                 include_recommendation=False,
             ),
             "unsupported_publisher_root_cause",
+            1,
         ),
         (
             _incident_draft(
@@ -1050,13 +1063,19 @@ async def test_v2_publisher_backlog_blocks_stopped_publisher_and_worker_blame() 
                 root_cause="outbox-publisher probe timed out with pending outbox rows.",
             ),
             "recommendation_domain_mismatch",
+            1,
         ),
     ]:
-        llm = _ScriptedLLM([_json_reply(bad_draft)])
+        llm = _ScriptedLLM(
+            [_json_reply(bad_draft), _json_reply(bad_draft)]
+            if expected_calls == 2
+            else [_json_reply(bad_draft)]
+        )
         with pytest.raises(InvalidModelOutputError, match=err_match):
             await TrackingInvestigatorV2(evidence_tool=tool, llm_clients=[llm]).investigate(
                 _make_request()
             )
+        assert len(llm.seen_messages) == expected_calls
 
 
 async def test_v2_conflicting_evidence_and_false_alarm_blocked_by_anomaly() -> None:
@@ -1462,7 +1481,7 @@ async def test_v2_rejects_empty_alternative_hypotheses_and_allows_empty_causal_c
         (tool_404, _inconclusive_draft()),
     ]:
         bad_draft["diagnosis"]["alternative_hypotheses"] = []
-        llm_bad = _ScriptedLLM([_json_reply(bad_draft)])
+        llm_bad = _ScriptedLLM([_json_reply(bad_draft), _json_reply(bad_draft)])
         with pytest.raises(
             InvalidModelOutputError,
             match=r"invalid_report_schema:diagnosis\.alternative_hypotheses:too_short",
@@ -1470,14 +1489,16 @@ async def test_v2_rejects_empty_alternative_hypotheses_and_allows_empty_causal_c
             await TrackingInvestigatorV2(
                 evidence_tool=tool_case, llm_clients=[llm_bad]
             ).investigate(_make_request())
+        assert len(llm_bad.seen_messages) == 2
 
     schema_logs = [
         r for r in caplog.records if r.getMessage() == "investigator_v2_report_schema_invalid"
     ]
-    assert len(schema_logs) == 2
-    assert all(r.rounds_completed == 1 for r in schema_logs)
+    assert len(schema_logs) == 4
+    assert schema_logs[0].rounds_completed == 1
+    assert schema_logs[1].rounds_completed == 2
     assert schema_logs[0].tool_names == ["get_tracking_evidence", "get_pipeline_health"]
-    assert schema_logs[1].tool_names == ["get_tracking_evidence"]
+    assert schema_logs[2].tool_names == ["get_tracking_evidence"]
 
     # Empty causal_chain is valid when alternative_hypotheses is non-empty.
     for tool_case, good_draft, expected_cls in [
@@ -1540,3 +1561,289 @@ async def test_v2_preserves_total_tokens_exceeding_prompt_plus_completion() -> N
     assert report.usage.attempts[0].total_tokens == 1850
     round_tripped = InvestigationReportV2.model_validate(report.model_dump(mode="json"))
     assert round_tripped.usage.total_tokens == 1850
+
+
+def test_v2_prompt_examples_both_validate_strictly() -> None:
+    from app.investigator_v2 import SYSTEM_PROMPT_V2
+    from app.schemas_v2 import EvidenceRecordV2, ModelReportDraftV2, validate_v2_report_draft
+
+    inc_marker = "Valid `incident` example (conditional, human-reviewed remediation):"
+    unc_marker = "Valid `inconclusive` example (`false_alarm` also requires >=1"
+    inc_json = SYSTEM_PROMPT_V2.split(inc_marker, 1)[1].split(unc_marker, 1)[0].strip()
+    unc_json = SYSTEM_PROMPT_V2.split("`alternative_hypotheses`):", 1)[1].strip()
+
+    now = datetime(2026, 12, 28, 12, 0, 0, tzinfo=UTC)
+    ev1 = EvidenceRecordV2(
+        ref_id="ev-1",
+        source="tracking_evidence_api",
+        tool_name="get_tracking_evidence",
+        target="/api/v1/tracking/CC-L2-001/evidence",
+        status="available",
+        http_status=200,
+        observed_at=now,
+        collected_at=now,
+        data=_evidence_payload(),
+    )
+    ev2 = EvidenceRecordV2(
+        ref_id="ev-2",
+        source="pipeline_health_api",
+        tool_name="get_pipeline_health",
+        target="/api/v1/pipeline/health",
+        status="available",
+        http_status=200,
+        observed_at=now,
+        collected_at=now,
+        data=_pipeline_payload(worker_status="unavailable"),
+    )
+    inc_draft = ModelReportDraftV2.model_validate(json.loads(inc_json))
+    rec_status, _, _ = validate_v2_report_draft(inc_draft, [ev1, ev2])
+    assert rec_status == "proposed"
+    assert len(inc_draft.diagnosis.causal_chain) == 1
+
+    ev404 = EvidenceRecordV2(
+        ref_id="ev-1",
+        source="tracking_evidence_api",
+        tool_name="get_tracking_evidence",
+        target="/api/v1/tracking/CC-404/evidence",
+        status="not_found",
+        http_status=404,
+        observed_at=now,
+        collected_at=now,
+        error_code="NOT_FOUND",
+        error_detail="Not found.",
+        data=None,
+    )
+    unc_draft = ModelReportDraftV2.model_validate(json.loads(unc_json))
+    rec_status2, _, _ = validate_v2_report_draft(unc_draft, [ev404])
+    assert rec_status2 == "withheld"
+
+
+def test_v2_observed_context_lists_only_resolvable_paths_and_boundaries() -> None:
+    from app.schemas_v2 import (
+        EvidenceRecordV2,
+        _resolve_field_path_v2,
+        build_v2_observed_context,
+    )
+
+    now = datetime(2026, 12, 28, 12, 0, 0, tzinfo=UTC)
+    ev_pub = EvidenceRecordV2(
+        ref_id="ev-1",
+        source="tracking_evidence_api",
+        tool_name="get_tracking_evidence",
+        target="/api/v1/tracking/CC-L2-001/evidence",
+        status="available",
+        http_status=200,
+        observed_at=now,
+        collected_at=now,
+        data=_evidence_payload(outbox_status="PUBLISHED"),
+    )
+    ev_pipe_down = EvidenceRecordV2(
+        ref_id="ev-2",
+        source="pipeline_health_api",
+        tool_name="get_pipeline_health",
+        target="/api/v1/pipeline/health",
+        status="available",
+        http_status=200,
+        observed_at=now,
+        collected_at=now,
+        data=_pipeline_payload(worker_status="unavailable"),
+    )
+    ctx_pub = build_v2_observed_context([ev_pub, ev_pipe_down])
+    assert ctx_pub["observed_boundary"] == "after_outbox_publication_projection_trailing"
+    assert ctx_pub["excluded_incident_domains"] == ["outbox_publication"]
+    by_ref = {"ev-1": ev_pub, "ev-2": ev_pipe_down}
+    for fp in ctx_pub["valid_field_paths"]:
+        _resolve_field_path_v2(fp, cited_refs={"ev-1", "ev-2"}, records_by_ref=by_ref, context="t")
+
+    ev_pend = ev_pub.model_copy(update={"data": _evidence_payload(outbox_status="PENDING")})
+    ev_pipe_hw = ev_pipe_down.model_copy(
+        update={
+            "data": _pipeline_payload(
+                worker_status="healthy",
+                worker_error=None,
+                publisher_status="unavailable",
+                publisher_error="timeout",
+                pending_count=2,
+            )
+        }
+    )
+    ctx_pend = build_v2_observed_context([ev_pend, ev_pipe_hw])
+    assert ctx_pend["observed_boundary"] == "at_outbox_publication_pending"
+    assert ctx_pend["excluded_incident_domains"] == [
+        "worker_runtime",
+        "tracking_projection",
+        "stream_transport",
+    ]
+
+
+async def test_v2_incident_empty_causal_chain_rejected_and_recovers_with_full_usage() -> None:
+    tool = _make_tool(
+        httpx.Response(200, json=_evidence_payload()),
+        httpx.Response(200, json=_pipeline_payload(worker_status="unavailable")),
+    )
+    empty_chain = _incident_draft()
+    empty_chain["diagnosis"]["causal_chain"] = []
+    valid_draft = _incident_draft()
+    llm = _ScriptedLLM(
+        [
+            _json_reply(
+                empty_chain,
+                usage=TokenUsage(prompt_tokens=100, completion_tokens=50, total_tokens=150),
+            ),
+            _json_reply(
+                valid_draft,
+                usage=TokenUsage(prompt_tokens=120, completion_tokens=80, total_tokens=200),
+            ),
+        ]
+    )
+    rep = await TrackingInvestigatorV2(evidence_tool=tool, llm_clients=[llm]).investigate(
+        _make_request()
+    )
+    assert rep.detection.classification == "incident"
+    assert len(rep.diagnosis.causal_chain) == 1
+    assert rep.recommendation_status == "proposed"
+    assert rep.approval_package.status == "pending_review"
+    assert len(rep.usage.attempts) == 2
+    assert rep.usage.attempts[0].status == "failed"
+    assert rep.usage.attempts[0].error_code == "incident_requires_causal_chain"
+    assert rep.usage.attempts[1].status == "accepted"
+    assert rep.usage.tokens_reported is True
+    assert rep.usage.prompt_tokens == 220
+    assert rep.usage.completion_tokens == 130
+    assert rep.usage.total_tokens == 350
+
+    # Two empty-chain responses fail closed after exactly 2 calls (never loops).
+    llm_fail = _ScriptedLLM([_json_reply(empty_chain), _json_reply(empty_chain)])
+    with pytest.raises(InvalidModelOutputError, match="incident_requires_causal_chain"):
+        await TrackingInvestigatorV2(evidence_tool=tool, llm_clients=[llm_fail]).investigate(
+            _make_request()
+        )
+    assert len(llm_fail.seen_messages) == 2
+
+
+async def test_v2_malformed_causal_chain_step_retries_once_and_preserves_partial_nulls() -> None:
+    tool = _make_tool(
+        httpx.Response(200, json=_evidence_payload(outbox_status="PENDING")),
+        httpx.Response(
+            200,
+            json=_pipeline_payload(
+                worker_status="healthy",
+                worker_error=None,
+                publisher_status="unavailable",
+                publisher_error="timeout",
+                pending_count=1,
+            ),
+        ),
+    )
+    malformed = _incident_draft(
+        domain="outbox_publication",
+        diagnosis_basis="observed_probe_failure",
+        root_cause="Publisher probe timed out while seq 2 remains PENDING.",
+        include_recommendation=False,
+    )
+    malformed["diagnosis"]["causal_chain"] = [
+        {"evidence_refs": ["ev-1"], "field_paths": ["ev-1:data.accepted.outbox.status"]}
+    ]
+    fixed = _incident_draft(
+        domain="outbox_publication",
+        diagnosis_basis="observed_probe_failure",
+        root_cause="Publisher probe timed out while seq 2 remains PENDING.",
+        include_recommendation=False,
+        causal_chain=[
+            {
+                "step": 1,
+                "component": "outbox-publisher",
+                "observation": "Event seq 2 is PENDING while publisher_probe timed out.",
+                "evidence_refs": ["ev-1", "ev-2"],
+                "field_paths": [
+                    "ev-1:data.accepted.outbox.status",
+                    "ev-2:data.publisher_probe.status",
+                ],
+            }
+        ],
+    )
+    # Attempt 1 omits token usage; attempt 2 reports tokens -> aggregate MUST stay null.
+    llm = _ScriptedLLM(
+        [
+            _json_reply(malformed, usage=None),
+            _json_reply(
+                fixed,
+                usage=TokenUsage(prompt_tokens=200, completion_tokens=100, total_tokens=300),
+            ),
+        ]
+    )
+    rep = await TrackingInvestigatorV2(evidence_tool=tool, llm_clients=[llm]).investigate(
+        _make_request()
+    )
+    assert rep.detection.failure_domain == "outbox_publication"
+    assert rep.recommendation is None
+    assert rep.recommendation_status == "withheld"
+    assert len(rep.usage.attempts) == 2
+    assert rep.usage.attempts[0].error_code is not None
+    assert "causal_chain[0].step:missing" in rep.usage.attempts[0].error_code
+    assert rep.usage.tokens_reported is False
+    assert rep.usage.total_tokens is None
+    # Correction message includes sanitized issues and valid_field_paths.
+    correction_msg = json.loads(llm.seen_messages[1][-1]["content"])
+    assert correction_msg["correction_required"] is True
+    assert "ev-2:data.publisher_probe.status" in correction_msg["valid_field_paths"]
+
+
+async def test_v2_domain_mismatch_outbox_published_retries_and_skips_when_low_budget() -> None:
+    tool = _make_tool(
+        httpx.Response(200, json=_evidence_payload(outbox_status="PUBLISHED")),
+        httpx.Response(200, json=_pipeline_payload(worker_status="unavailable")),
+    )
+    wrong_domain = _incident_draft(
+        domain="outbox_publication",
+        diagnosis_basis="observed_probe_failure",
+        root_cause="Worker probe unavailable after seq 2 was published.",
+        include_recommendation=False,
+    )
+    llm = _ScriptedLLM([_json_reply(wrong_domain), _json_reply(_incident_draft())])
+    rep = await TrackingInvestigatorV2(evidence_tool=tool, llm_clients=[llm]).investigate(
+        _make_request()
+    )
+    assert rep.detection.failure_domain == "worker_runtime"
+    assert len(rep.usage.attempts) == 2
+    assert rep.usage.attempts[0].error_code == "domain_evidence_mismatch_outbox_published"
+    feedback = json.loads(llm.seen_messages[1][-1]["content"])
+    assert feedback["excluded_incident_domains"] == ["outbox_publication"]
+
+    # Skip correction retry when remaining budget is below 1.0s.
+    llm_low = _ScriptedLLM([_json_reply(wrong_domain)])
+    with pytest.raises(InvalidModelOutputError, match="domain_evidence_mismatch_outbox_published"):
+        await TrackingInvestigatorV2(
+            evidence_tool=tool,
+            llm_clients=[llm_low],
+            total_timeout_seconds=0.5,
+            primary_timeout_seconds=0.5,
+        ).investigate(_make_request())
+    assert len(llm_low.seen_messages) == 1
+
+
+async def test_v2_non_recoverable_safety_errors_never_retry() -> None:
+    tool = _make_tool(
+        httpx.Response(200, json=_evidence_payload()),
+        httpx.Response(200, json=_pipeline_payload(worker_status="unavailable")),
+    )
+    destructive = _incident_draft()
+    destructive["recommendation"]["ordered_steps"] = ["DROP TABLE shipments;"]
+    for response, match in [
+        (_tool_reply([("c1", "run_sql", {"query": "SELECT 1"})]), "disallowed_tool"),
+        (
+            _tool_reply([("c1", "get_tracking_evidence", {"tracking_id": "CC-L2-001"})]),
+            "tool_call_on_final_turn",
+        ),
+        (_json_reply(destructive), "unsafe_remediation_action"),
+        (
+            _json_reply(_incident_draft(root_cause="The tracking worker has stopped.")),
+            "unsupported_worker_root_cause",
+        ),
+    ]:
+        llm = _ScriptedLLM([response])
+        with pytest.raises(InvalidModelOutputError, match=match):
+            await TrackingInvestigatorV2(evidence_tool=tool, llm_clients=[llm]).investigate(
+                _make_request()
+            )
+        assert len(llm.seen_messages) == 1
