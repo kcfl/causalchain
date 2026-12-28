@@ -128,6 +128,8 @@ def _pipeline_payload(
     publisher_error: str | None = None,
     pending_count: int = 0,
     redis_status: str = "available",
+    total_shipments: int = 5,
+    projected_shipments: int = 4,
 ) -> dict[str, Any]:
     lag_val = (1 if worker_status != "healthy" else 0) if redis_status == "available" else None
     return {
@@ -138,8 +140,8 @@ def _pipeline_payload(
             "failed_count": 0,
         },
         "projections": {
-            "total_shipments": 5,
-            "projected_shipments": 4,
+            "total_shipments": total_shipments,
+            "projected_shipments": projected_shipments,
             "latest_projected_at": "2026-12-28T09:50:02Z",
         },
         "redis_consumer_group": {
@@ -461,10 +463,6 @@ async def test_v2_incident_worker_unreachable_with_token_usage_and_approval() ->
                 [("c1", "get_tracking_evidence", {"tracking_id": "CC-L2-001"})],
                 usage=TokenUsage(prompt_tokens=100, completion_tokens=20, total_tokens=120),
             ),
-            _tool_reply(
-                [("c2", "get_pipeline_health", {})],
-                usage=TokenUsage(prompt_tokens=200, completion_tokens=25, total_tokens=225),
-            ),
             _json_reply(
                 _incident_draft(),
                 usage=TokenUsage(prompt_tokens=300, completion_tokens=150, total_tokens=450),
@@ -491,14 +489,20 @@ async def test_v2_incident_worker_unreachable_with_token_usage_and_approval() ->
     assert report.safety.automatic_remediation_performed is False
     assert report.safety.untrusted_evidence_isolated is True
     assert report.usage.tokens_reported is True
-    assert report.usage.prompt_tokens == 600
-    assert report.usage.completion_tokens == 195
-    assert report.usage.total_tokens == 795
+    assert report.usage.prompt_tokens == 400
+    assert report.usage.completion_tokens == 170
+    assert report.usage.total_tokens == 570
     assert len(report.usage.tool_calls) == 2
     assert llm.seen_tool_names[0] == ["get_tracking_evidence", "get_pipeline_health"]
-    # Verify tool responses were wrapped in the untrusted-data envelope.
-    tool_msgs = [m for m in llm.seen_messages[-1] if m["role"] == "tool"]
-    assert all(json.loads(m["content"])["untrusted_evidence"] is True for m in tool_msgs)
+    assert llm.seen_tool_names[1] == []
+    # Verify tool/auto-collected payloads were wrapped in the untrusted-data envelope.
+    wrapped_msgs = [
+        m
+        for m in llm.seen_messages[-1]
+        if m["role"] == "tool" or (m["role"] == "user" and "untrusted_evidence" in m["content"])
+    ]
+    assert len(wrapped_msgs) == 2
+    assert all(json.loads(m["content"])["untrusted_evidence"] is True for m in wrapped_msgs)
     # Deterministic finding states exact lag (seq 2 ahead of seq 1).
     assert "Accepted sequence 2 is ahead of projected sequence 1" in report.findings[0].statement
     assert report.timeline == sorted(report.timeline, key=lambda e: e.timestamp)
@@ -639,7 +643,18 @@ async def test_v2_rejects_unsupported_stopped_worker_and_overconfidence() -> Non
 
 
 async def test_v2_false_alarm_and_insufficient_evidence_withhold_recommendation() -> None:
-    tool_ok = _make_tool(httpx.Response(200, json=_evidence_payload(caught_up=True)))
+    tool_ok = _make_tool(
+        httpx.Response(200, json=_evidence_payload(caught_up=True)),
+        httpx.Response(
+            200,
+            json=_pipeline_payload(
+                worker_status="healthy",
+                worker_error=None,
+                total_shipments=5,
+                projected_shipments=5,
+            ),
+        ),
+    )
     llm_ok = _ScriptedLLM(
         [
             _tool_reply([("c1", "get_tracking_evidence", {"tracking_id": "CC-L2-001"})]),
@@ -1320,3 +1335,244 @@ def test_v2_all_published_illustrative_fixtures_validate_strictly() -> None:
             uncertainty_notes=rep.uncertainty_notes,
         )
         validate_v2_report_draft(draft, rep.evidence)
+
+
+async def test_llm_client_omits_tools_and_tool_choice_when_empty() -> None:
+    seen_bodies: list[dict[str, Any]] = []
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        seen_bodies.append(json.loads(request.content.decode("utf-8")))
+        return httpx.Response(
+            200,
+            json={"choices": [{"message": {"role": "assistant", "content": "{}"}}]},
+        )
+
+    client = ChatCompletionsClient(
+        provider="test",
+        base_url="http://llm.local",
+        model="m-1",
+        transport=httpx.MockTransport(_handler),
+    )
+    await client.complete([{"role": "user", "content": "finalize"}], [])
+    assert "tools" not in seen_bodies[0]
+    assert "tool_choice" not in seen_bodies[0]
+
+    dummy_tool = [{"type": "function", "function": {"name": "get_pipeline_health"}}]
+    await client.complete([{"role": "user", "content": "collect"}], dummy_tool)
+    assert seen_bodies[1]["tools"] == dummy_tool
+    assert seen_bodies[1]["tool_choice"] == "auto"
+
+
+async def test_v2_deduplicates_identical_tool_calls_and_preserves_refs() -> None:
+    hits = {"tracking": 0, "pipeline": 0}
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/v1/pipeline/health":
+            hits["pipeline"] += 1
+            return httpx.Response(200, json=_pipeline_payload())
+        hits["tracking"] += 1
+        return httpx.Response(200, json=_evidence_payload())
+
+    tool = TrackingEvidenceTool(
+        "http://evidence.local",
+        timeout_seconds=2.0,
+        transport=httpx.MockTransport(_handler),
+    )
+    llm = _ScriptedLLM(
+        [
+            _tool_reply(
+                [
+                    ("c1", "get_tracking_evidence", {"tracking_id": "CC-L2-001"}),
+                    ("c2", "get_tracking_evidence", {"tracking_id": "CC-L2-001"}),
+                    ("c3", "get_pipeline_health", {}),
+                    ("c4", "get_pipeline_health", {}),
+                ]
+            ),
+            _json_reply(_incident_draft()),
+        ]
+    )
+    rep = await TrackingInvestigatorV2(evidence_tool=tool, llm_clients=[llm]).investigate(
+        _make_request()
+    )
+    assert hits == {"tracking": 1, "pipeline": 1}
+    assert len(rep.evidence) == 2
+    assert len(rep.usage.tool_calls) == 2
+    assert llm.seen_tool_names[1] == []
+    dup_msgs = [
+        json.loads(m["content"])
+        for m in llm.seen_messages[1]
+        if m["role"] == "tool" and "duplicate_request" in m["content"]
+    ]
+    assert [m["already_collected_ref"] for m in dup_msgs] == ["ev-1", "ev-2"]
+
+
+async def test_v2_caught_up_auto_collects_pipeline_and_blocks_final_tool_call() -> None:
+    hits = {"tracking": 0, "pipeline": 0}
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/v1/pipeline/health":
+            hits["pipeline"] += 1
+            return httpx.Response(
+                200,
+                json=_pipeline_payload(
+                    worker_status="healthy",
+                    worker_error=None,
+                    total_shipments=5,
+                    projected_shipments=5,
+                ),
+            )
+        hits["tracking"] += 1
+        return httpx.Response(200, json=_evidence_payload(caught_up=True))
+
+    tool = TrackingEvidenceTool(
+        "http://evidence.local",
+        timeout_seconds=2.0,
+        transport=httpx.MockTransport(_handler),
+    )
+    llm_ok = _ScriptedLLM(
+        [
+            _tool_reply([("c1", "get_tracking_evidence", {"tracking_id": "CC-L2-001"})]),
+            _json_reply(_false_alarm_draft()),
+        ]
+    )
+    rep = await TrackingInvestigatorV2(evidence_tool=tool, llm_clients=[llm_ok]).investigate(
+        _make_request()
+    )
+    assert hits == {"tracking": 1, "pipeline": 1}
+    assert len(rep.evidence) == 2
+    assert llm_ok.seen_tool_names[1] == []
+    assert rep.detection.classification == "false_alarm"
+
+    # Model trying to call a tool on the no-tools finalization turn fails deterministically.
+    llm_repeat = _ScriptedLLM(
+        [
+            _tool_reply([("c1", "get_tracking_evidence", {"tracking_id": "CC-L2-001"})]),
+            _tool_reply([("c2", "get_tracking_evidence", {"tracking_id": "CC-L2-001"})]),
+        ]
+    )
+    with pytest.raises(InvalidModelOutputError, match="tool_call_on_final_turn"):
+        await TrackingInvestigatorV2(evidence_tool=tool, llm_clients=[llm_repeat]).investigate(
+            _make_request()
+        )
+
+
+async def test_v2_unknown_id_skips_pipeline_health_and_finalizes_no_tools() -> None:
+    hits = {"tracking": 0, "pipeline": 0}
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/v1/pipeline/health":
+            hits["pipeline"] += 1
+            return httpx.Response(200, json=_pipeline_payload())
+        hits["tracking"] += 1
+        return httpx.Response(404, json={"detail": "Not found.", "error_code": "NOT_FOUND"})
+
+    tool = TrackingEvidenceTool(
+        "http://evidence.local",
+        timeout_seconds=2.0,
+        transport=httpx.MockTransport(_handler),
+    )
+    llm = _ScriptedLLM(
+        [
+            _tool_reply([("c1", "get_tracking_evidence", {"tracking_id": "CC-L2-001"})]),
+            _json_reply(_inconclusive_draft()),
+        ]
+    )
+    rep = await TrackingInvestigatorV2(evidence_tool=tool, llm_clients=[llm]).investigate(
+        _make_request()
+    )
+    assert hits == {"tracking": 1, "pipeline": 0}
+    assert llm.seen_tool_names[1] == []
+    assert rep.detection.classification == "inconclusive"
+
+
+async def test_v2_publisher_timeout_logs_diagnostics_and_fails_over(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    tool = _make_tool(
+        httpx.Response(200, json=_evidence_payload(outbox_status="PENDING")),
+        httpx.Response(
+            200,
+            json=_pipeline_payload(
+                worker_status="healthy",
+                worker_error=None,
+                publisher_status="unavailable",
+                publisher_error="timeout",
+                pending_count=1,
+            ),
+        ),
+    )
+
+    class _SlowFinalTurnLLM:
+        provider_name = "gemini"
+        model_name = "gemini-slow"
+        is_configured = True
+
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def complete(
+            self,
+            messages: list[dict[str, Any]],
+            tools: list[dict[str, Any]],
+            *,
+            timeout_override: float | None = None,
+        ) -> LLMResponse:
+            _ = messages, tools, timeout_override
+            self.calls += 1
+            if self.calls == 1:
+                return _tool_reply([("c1", "get_tracking_evidence", {"tracking_id": "CC-L2-001"})])
+            await asyncio.sleep(5.0)
+            raise AssertionError("should have timed out")
+
+    pub_draft = _incident_draft(
+        domain="outbox_publication",
+        diagnosis_basis="observed_probe_failure",
+        root_cause="outbox-publisher probe timed out while seq 2 remains PENDING.",
+        recommendation={
+            "proposed_remediation": (
+                "Inspect outbox-publisher logs and state; restart only if confirmed faulty."
+            ),
+            "justification": "Outbox seq 2 is PENDING while publisher_probe timed out.",
+            "evidence_refs": ["ev-1", "ev-2"],
+            "prerequisites": ["Human approval."],
+            "ordered_steps": ["Inspect outbox-publisher logs (read-only)."],
+            "affected_components": ["outbox-publisher"],
+            "impact": "Pending rows stay durable in PostgreSQL until relay resumes.",
+            "risks_and_mitigations": [
+                {"risk": "Redis pressure", "mitigation": "Check memory before restart."}
+            ],
+            "validation_checks": [
+                {
+                    "check": "GET /api/v1/pipeline/health",
+                    "success_criteria": "publisher_probe.status == healthy.",
+                    "read_only": True,
+                }
+            ],
+            "rollback_conditions": ["Repeated errors."],
+            "rollback_procedure": ["Stop outbox-publisher and escalate."],
+        },
+    )
+    fallback = _ScriptedLLM(
+        [
+            _tool_reply([("c1", "get_tracking_evidence", {"tracking_id": "CC-L2-001"})]),
+            _json_reply(pub_draft),
+        ],
+        provider="nvidia_nemotron",
+        model="nemotron-fast",
+    )
+    caplog.set_level("WARNING")
+    rep = await TrackingInvestigatorV2(
+        evidence_tool=tool,
+        llm_clients=[_SlowFinalTurnLLM(), fallback],
+        total_timeout_seconds=1.5,
+        primary_timeout_seconds=0.25,
+    ).investigate(_make_request())
+    assert rep.usage.provider == "nvidia_nemotron"
+    assert fallback.seen_tool_names[1] == []
+    timeout_logs = [
+        r for r in caplog.records if r.getMessage() == "investigator_v2_provider_timed_out"
+    ]
+    assert len(timeout_logs) == 1
+    assert timeout_logs[0].rounds_completed == 1
+    assert timeout_logs[0].tool_names == ["get_tracking_evidence", "get_pipeline_health"]
+    assert timeout_logs[0].failure_category == "timeout"

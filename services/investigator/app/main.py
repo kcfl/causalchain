@@ -158,7 +158,7 @@ def create_app(
     inv_v2 = investigator_v2 or TrackingInvestigatorV2(
         evidence_tool=tool,
         llm_clients=clients,
-        max_tool_rounds=max(cfg.max_tool_rounds, 4),
+        max_tool_rounds=cfg.max_tool_rounds,
         total_timeout_seconds=cfg.total_timeout_seconds,
         primary_timeout_seconds=cfg.primary_timeout_seconds,
     )

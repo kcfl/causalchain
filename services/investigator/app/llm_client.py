@@ -180,10 +180,11 @@ class ChatCompletionsClient:
         body: dict[str, Any] = {
             "model": self._model,
             "messages": messages,
-            "tools": tools,
-            "tool_choice": "auto",
             "temperature": 0,
         }
+        if tools:
+            body["tools"] = tools
+            body["tool_choice"] = "auto"
         url = f"{self._base_url}/chat/completions"
         effective_timeout = (
             min(self._timeout, timeout_override) if timeout_override is not None else self._timeout

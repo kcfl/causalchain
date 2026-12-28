@@ -55,7 +55,7 @@ async def _run(args: argparse.Namespace) -> int:
         investigator = TrackingInvestigatorV2(
             evidence_tool=tool,
             llm_clients=_build_llm_clients(cfg),
-            max_tool_rounds=max(cfg.max_tool_rounds, 4),
+            max_tool_rounds=cfg.max_tool_rounds,
             total_timeout_seconds=cfg.total_timeout_seconds,
             primary_timeout_seconds=cfg.primary_timeout_seconds,
         )
