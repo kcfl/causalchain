@@ -22,7 +22,8 @@ Level 1 audited evidence remains untouched under [`../submission/`](../submissio
 - [`traces.md`](./traces.md) — Structured investigation trace template (including failed/retried attempts).
 - [`usage.md`](./usage.md) — Honest model, tool, and token usage declaration.
 - [`prompts-and-config.md`](./prompts-and-config.md) — Prompt invariants, tool specs, environment variables, and safety boundaries.
-- [`live-demo-runbook.md`](./live-demo-runbook.md) — Reproducible isolated Docker Compose runbook.
+- [`live-demo-runbook.md`](./live-demo-runbook.md) — Reproducible isolated Docker Compose runbook (PowerShell + Bash).
+- [`demo-script.md`](./demo-script.md) — Concise 3–5 minute judge walkthrough script.
 
 ## Pre-Commit Sanitization Checklist
 
