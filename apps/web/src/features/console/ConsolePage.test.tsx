@@ -138,7 +138,10 @@ describe('ConsolePage', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Refresh status' }));
     await waitFor(() => {
-      expect(fetchMock).toHaveBeenCalledTimes(2);
+      const statusCalls = fetchMock.mock.calls.filter(([input]) =>
+        String(input).includes('/api/v1/system/status'),
+      );
+      expect(statusCalls).toHaveLength(2);
     });
   });
 

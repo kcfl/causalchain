@@ -45,6 +45,7 @@
 .modeTag {
   display: inline-flex;
   align-items: center;
+  gap: 4px;
   padding: 3px 10px;
   border: 1px solid var(--console-border-strong);
   border-radius: var(--radius-pill);
@@ -95,12 +96,32 @@
 .main {
   flex: 1;
   width: 100%;
-  max-width: 1200px;
+  max-width: 1440px;
   margin: 0 auto;
   padding: clamp(20px, 2.8vw, 32px) clamp(16px, 3vw, 32px) 36px;
   display: flex;
   flex-direction: column;
   gap: 20px;
+}
+
+.consoleWorkspace {
+  display: grid;
+  grid-template-columns: 248px minmax(0, 1fr);
+  gap: 20px;
+  align-items: start;
+}
+
+.consoleWorkspaceMain {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  min-width: 0;
+}
+
+@media (max-width: 1080px) {
+  .consoleWorkspace {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 .header {

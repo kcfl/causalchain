@@ -59,6 +59,9 @@ test('Level 2 operator journey at 1920x1080, 1366x768, and 390x844 (published v2
 
     await page.goto('/console');
     await expect(page.locator('[data-status="healthy"]')).toBeVisible();
+    await expect(page.locator('[data-pipeline-board="live"]')).toBeVisible();
+    await expect(page.locator('[data-station="Tracking worker"]')).toHaveAttribute('data-tone', 'stop');
+    await expect(page.locator('[data-station="Tracking worker"]')).toContainText('Unreachable');
     await page.getByLabel('Investigation Tracking ID').fill(workerUnreachable.tracking_id);
     await page.getByRole('button', { name: 'Investigate shipment' }).click();
 
@@ -67,6 +70,14 @@ test('Level 2 operator journey at 1920x1080, 1366x768, and 390x844 (published v2
     await expect(page.locator('[data-recommendation-state="proposed"]')).toBeVisible();
     await expect(page.locator('[data-human-review-gate="pending"]')).toBeVisible();
     await expect(page.locator('[data-token-total="true"]')).toHaveText('2260');
+
+    if (captureShots && vp.tag === '1920x1080') {
+      await page.evaluate(() => window.scrollTo(0, 0));
+      await page.screenshot({
+        path: join(SCREENSHOT_DIR, '00_pipeline_board_1920x1080.png'),
+        fullPage: false,
+      });
+    }
 
     // Verify no mutating remediation controls exist
     await expect(
