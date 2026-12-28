@@ -9,6 +9,7 @@ from typing import Any, Protocol
 import httpx
 
 from app.schemas import ALLOWED_TOOL_NAME
+from app.schemas_v2 import PIPELINE_HEALTH_TOOL_NAME
 
 logger = logging.getLogger("causalchain.investigator.llm")
 
@@ -36,6 +37,25 @@ GET_TRACKING_EVIDENCE_TOOL_SPEC: dict[str, Any] = {
 }
 
 
+GET_PIPELINE_HEALTH_TOOL_SPEC: dict[str, Any] = {
+    "type": "function",
+    "function": {
+        "name": PIPELINE_HEALTH_TOOL_NAME,
+        "description": (
+            "Read-only snapshot of pipeline-wide outbox backlog, projection freshness, "
+            "Redis consumer-group and consumer idle metrics, and direct HTTP health/metrics "
+            "probes for the outbox-publisher and tracking-worker services. Takes no arguments, "
+            "never modifies any system, and returns no credentials."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {},
+            "additionalProperties": False,
+        },
+    },
+}
+
+
 class ModelUnavailableError(RuntimeError):
     """Raised when the configured LLM endpoint is missing, unreachable, or returns an error."""
 
@@ -56,10 +76,40 @@ class ToolCallRequest:
 
 
 @dataclass(frozen=True)
+class TokenUsage:
+    prompt_tokens: int | None = None
+    completion_tokens: int | None = None
+    total_tokens: int | None = None
+
+
+@dataclass(frozen=True)
 class LLMResponse:
     content: str | None
     tool_calls: list[ToolCallRequest]
     raw_message: dict[str, Any]
+    usage: TokenUsage | None = None
+
+
+def _parse_optional_token_count(raw: object) -> int | None:
+    if isinstance(raw, bool) or not isinstance(raw, int):
+        return None
+    return raw if raw >= 0 else None
+
+
+def _parse_token_usage(payload: dict[str, Any]) -> TokenUsage | None:
+    raw_usage = payload.get("usage")
+    if not isinstance(raw_usage, dict):
+        return None
+    prompt_tokens = _parse_optional_token_count(raw_usage.get("prompt_tokens"))
+    completion_tokens = _parse_optional_token_count(raw_usage.get("completion_tokens"))
+    total_tokens = _parse_optional_token_count(raw_usage.get("total_tokens"))
+    if prompt_tokens is None and completion_tokens is None and total_tokens is None:
+        return None
+    return TokenUsage(
+        prompt_tokens=prompt_tokens,
+        completion_tokens=completion_tokens,
+        total_tokens=total_tokens,
+    )
 
 
 class LLMClient(Protocol):
@@ -92,6 +142,9 @@ class ChatCompletionsClient:
         model: str,
         api_key: str = "",
         timeout_seconds: float = 30.0,
+        max_tokens: int | None = None,
+        disable_thinking: bool = False,
+        json_mode: bool = False,
         transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
         self._provider = provider
@@ -99,7 +152,13 @@ class ChatCompletionsClient:
         self._model = model.strip()
         self._api_key = api_key
         self._timeout = timeout_seconds
+        self._max_tokens = max_tokens
+        self._disable_thinking = disable_thinking
+        self._json_mode = json_mode
         self._transport = transport
+
+    def _supports_nvidia_thinking_toggle(self) -> bool:
+        return self._provider.lower().startswith("nvidia") or "nvidia.com" in self._base_url.lower()
 
     @property
     def provider_name(self) -> str:
@@ -130,10 +189,18 @@ class ChatCompletionsClient:
         body: dict[str, Any] = {
             "model": self._model,
             "messages": messages,
-            "tools": tools,
-            "tool_choice": "auto",
             "temperature": 0,
         }
+        if tools:
+            body["tools"] = tools
+            body["tool_choice"] = "auto"
+        else:
+            if self._json_mode:
+                body["response_format"] = {"type": "json_object"}
+            if self._max_tokens is not None:
+                body["max_tokens"] = self._max_tokens
+        if self._disable_thinking and self._supports_nvidia_thinking_toggle():
+            body["chat_template_kwargs"] = {"enable_thinking": False}
         url = f"{self._base_url}/chat/completions"
         effective_timeout = (
             min(self._timeout, timeout_override) if timeout_override is not None else self._timeout
@@ -170,9 +237,16 @@ class ChatCompletionsClient:
         try:
             payload = response.json()
             choices = payload["choices"]
-            message = choices[0]["message"]
+            choice = choices[0]
+            message = choice["message"]
         except (ValueError, KeyError, IndexError, TypeError):
             raise InvalidModelOutputError("malformed_provider_response") from None
+
+        if isinstance(choice, dict) and choice.get("finish_reason") == "length":
+            logger.warning(
+                "llm_output_truncated",
+                extra={"provider": self._provider, "model": self._model, "finish_reason": "length"},
+            )
 
         if not isinstance(message, dict):
             raise InvalidModelOutputError("malformed_provider_message")
@@ -208,4 +282,9 @@ class ChatCompletionsClient:
         if raw_calls:
             assistant_msg["tool_calls"] = raw_calls
 
-        return LLMResponse(content=content, tool_calls=parsed_calls, raw_message=assistant_msg)
+        return LLMResponse(
+            content=content,
+            tool_calls=parsed_calls,
+            raw_message=assistant_msg,
+            usage=_parse_token_usage(payload),
+        )

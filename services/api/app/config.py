@@ -38,6 +38,8 @@ class Settings(BaseSettings):
     db_pool_max_size: int = Field(default=5, ge=1, le=50)
     stream_name: str = "causalchain:shipments:v1"
     consumer_group: str = "tracking-projector-v1"
+    worker_health_url: str = ""
+    publisher_health_url: str = ""
 
     @model_validator(mode="after")
     def _validate_pool_bounds(self) -> "Settings":
