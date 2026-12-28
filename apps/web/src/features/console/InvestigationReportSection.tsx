@@ -1029,6 +1029,14 @@ export function InvestigationReportSection() {
                     ? 'Not stated separately in schema v1 report — inspect observed findings and alternatives below.'
                     : 'None confirmed from the collected evidence.')}
               </p>
+              {reviewPackage.diagnosisBasis && (
+                <p className={styles.reportSubtext} data-diagnosis-basis={reviewPackage.diagnosisBasis}>
+                  <strong>Diagnosis basis:</strong>{' '}
+                  <code className={styles.mono} translate="no">
+                    {reviewPackage.diagnosisBasis}
+                  </code>
+                </p>
+              )}
               {reviewPackage.causalChain && reviewPackage.causalChain.length > 0 && (
                 <ol className={styles.causalChainList} aria-label="Causal chain">
                   {reviewPackage.causalChain.map((step) => (

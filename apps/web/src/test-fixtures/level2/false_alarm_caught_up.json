@@ -23,9 +23,10 @@
     ]
   },
   "diagnosis": {
+    "diagnosis_basis": "no_pipeline_lag_observed",
     "root_cause": null,
-    "confidence": "high",
-    "confidence_justification": "Accepted and projected events match on sequence and event_id.",
+    "confidence": "medium",
+    "confidence_justification": "Accepted and projected events match on sequence and event_id; upstream scanner logs and alert policy are unavailable.",
     "causal_chain": [],
     "evidence_refs": [
       "ev-1"

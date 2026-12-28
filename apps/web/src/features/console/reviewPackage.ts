@@ -12,6 +12,7 @@ import {
   type CausalStepV2,
   type ConfidenceLevel,
   type DetectionClassification,
+  type DiagnosisBasis,
   type ModelAttemptRecord,
   type ModelAttemptRecordV2,
   type NextHumanCheck,
@@ -92,6 +93,7 @@ export interface ReviewPackage {
   detectionJustification: string | null;
   confidence: ConfidenceLevel | null;
   confidenceJustification: string | null;
+  diagnosisBasis: DiagnosisBasis | null;
   primaryDiagnosis: string | null;
   causalChain: CausalStepV2[] | null;
   missingEvidence: string[];
@@ -422,6 +424,7 @@ export function buildReviewPackage(
     detectionJustification: isV2 ? report.detection.justification : null,
     confidence: isV2 ? report.diagnosis.confidence : null,
     confidenceJustification: isV2 ? report.diagnosis.confidence_justification : null,
+    diagnosisBasis: isV2 ? (report.diagnosis.diagnosis_basis ?? null) : null,
     primaryDiagnosis: isV2 ? report.diagnosis.root_cause : null,
     causalChain: isV2 ? report.diagnosis.causal_chain : null,
     missingEvidence: isV2 ? report.diagnosis.missing_evidence : [],
@@ -559,6 +562,9 @@ export function formatReviewPackageMarkdown(
           }`
         : 'Unavailable'
     }`,
+    ...(pkg.diagnosisBasis
+      ? [`- **Diagnosis basis:** ${inlineCode(pkg.diagnosisBasis)}`]
+      : []),
     `- **Outcome:** ${singleLine(pkg.outcomeLabel)}`,
     ...(pkg.lastObservedStage
       ? [`- **Last observed stage:** ${inlineCode(pkg.lastObservedStage)}`]
@@ -786,6 +792,7 @@ export interface ApprovalPackageJsonExport {
   severity: SeverityLevel | null;
   failure_domain: string | null;
   confidence: ConfidenceLevel | null;
+  diagnosis_basis: DiagnosisBasis | null;
   evidence_citations: {
     finding_id: string;
     citation: string;
@@ -837,6 +844,7 @@ export function buildApprovalPackageJson(
     severity: pkg.severity,
     failure_domain: pkg.failureDomain,
     confidence: pkg.confidence,
+    diagnosis_basis: pkg.diagnosisBasis,
     evidence_citations: pkg.findings.flatMap((finding) =>
       finding.citations.map((c) => ({
         finding_id: finding.id,

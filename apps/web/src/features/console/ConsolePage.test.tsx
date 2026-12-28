@@ -1309,11 +1309,12 @@ describe('ConsolePage', () => {
 
     await waitFor(() => {
       expect(
-        screen.getByText(
-          'tracking-worker is unreachable on its internal health probe while published stream events await projection.',
-        ),
+        screen.getByText(workerUnreachableFixture.diagnosis.root_cause),
       ).toBeInTheDocument();
     });
+    expect(
+      document.querySelector('[data-diagnosis-basis="observed_probe_failure"]'),
+    ).toBeInTheDocument();
 
     // No mutating remediation controls exist anywhere
     expect(screen.queryByRole('button', { name: /execute fix|apply changes|restart worker/i })).toBeNull();
@@ -1348,6 +1349,7 @@ describe('ConsolePage', () => {
     expect(callsAfterExport).toBe(callsBeforeExport);
 
     const parsedExport = JSON.parse(exportedJson[0]!) as {
+      diagnosis_basis: string | null;
       review_decision: { decision: string; comment: string; persistence: string };
       usage: {
         prompt_tokens: number | null;
@@ -1358,6 +1360,7 @@ describe('ConsolePage', () => {
       approval_package: { status: string; execution_allowed: boolean };
       safety: { approval_records_human_decision_only: boolean };
     };
+    expect(parsedExport.diagnosis_basis).toBe('observed_probe_failure');
     expect(parsedExport.review_decision).toMatchObject({
       decision: 'rejected',
       comment: 'Wait for worker liveness logs.',

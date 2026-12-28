@@ -24,7 +24,8 @@
     ]
   },
   "diagnosis": {
-    "root_cause": "tracking-worker is unreachable on its internal health probe while published stream events await projection.",
+    "diagnosis_basis": "observed_probe_failure",
+    "root_cause": "tracking-worker is unreachable on its internal health probe while published stream events await projection; process stoppage is unconfirmed.",
     "confidence": "medium",
     "confidence_justification": "Corroborated by trailing projection, Redis lag=1 with idle consumer, and unreachable worker probe; container exit logs are not collected.",
     "causal_chain": [

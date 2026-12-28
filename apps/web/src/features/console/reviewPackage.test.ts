@@ -338,6 +338,7 @@ describe('reviewPackage', () => {
     expect(md).toContain('Revision requested (`revision_requested`)');
     expect(md).toContain('Need worker logs first.');
     expect(md).toContain('prompt=`1620`, completion=`640`, total=`2260`');
+    expect(md).toContain('- **Diagnosis basis:** `observed_probe_failure`');
     expect(md).toContain('execution_allowed=`false`');
     expect(md).toContain('GET /api/v1/pipeline/health');
     expect(md).toContain('Untrusted evidence isolated: `true`');
@@ -346,6 +347,7 @@ describe('reviewPackage', () => {
       exportedAt: '2026-12-28T10:16:00Z',
     });
     expect(json.export_format).toBe('causalchain.approval_package.v1');
+    expect(json.diagnosis_basis).toBe('observed_probe_failure');
     expect(json.review_decision).toEqual(decision);
     expect(json.usage).toEqual({
       prompt_tokens: 1620,

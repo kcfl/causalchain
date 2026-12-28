@@ -118,6 +118,12 @@ export type FailureDomain =
   | 'unknown';
 export type SeverityLevel = 'critical' | 'high' | 'medium' | 'low' | 'none';
 export type ConfidenceLevel = 'high' | 'medium' | 'low' | 'none';
+export type DiagnosisBasis =
+  | 'observed_probe_failure'
+  | 'suspected_component_failure'
+  | 'confirmed_root_cause'
+  | 'no_pipeline_lag_observed'
+  | 'inconclusive';
 export type RecommendationStatus = 'proposed' | 'withheld';
 export type ApprovalStatus = 'pending_review' | 'withheld';
 
@@ -146,6 +152,7 @@ export interface AlternativeExplanation {
 }
 
 export interface IncidentDiagnosis {
+  diagnosis_basis?: DiagnosisBasis;
   root_cause: string | null;
   confidence: ConfidenceLevel;
   confidence_justification: string;
@@ -391,6 +398,13 @@ const VALID_FAILURE_DOMAINS = new Set<string>([
 ]);
 const VALID_SEVERITIES = new Set<string>(['critical', 'high', 'medium', 'low', 'none']);
 const VALID_CONFIDENCE_LEVELS = new Set<string>(['high', 'medium', 'low', 'none']);
+const VALID_DIAGNOSIS_BASES = new Set<string>([
+  'observed_probe_failure',
+  'suspected_component_failure',
+  'confirmed_root_cause',
+  'no_pipeline_lag_observed',
+  'inconclusive',
+]);
 const VALID_RECOMMENDATION_STATUSES = new Set<string>(['proposed', 'withheld']);
 const VALID_APPROVAL_STATUSES = new Set<string>(['pending_review', 'withheld']);
 const UNSAFE_PATH_SEGMENTS = new Set<string>(['__proto__', 'constructor', 'prototype']);
@@ -1119,6 +1133,9 @@ function parseReportV2(value: Record<string, unknown>): InvestigationReportV2 | 
   const diag = value.diagnosis;
   if (
     !isRecord(diag) ||
+    (diag.diagnosis_basis !== undefined &&
+      (typeof diag.diagnosis_basis !== 'string' ||
+        !VALID_DIAGNOSIS_BASES.has(diag.diagnosis_basis))) ||
     !isNullableString(diag.root_cause ?? null) ||
     typeof diag.confidence !== 'string' ||
     !VALID_CONFIDENCE_LEVELS.has(diag.confidence) ||
@@ -1302,6 +1319,9 @@ function parseReportV2(value: Record<string, unknown>): InvestigationReportV2 | 
       evidence_refs: det.evidence_refs,
     },
     diagnosis: {
+      ...(diag.diagnosis_basis !== undefined
+        ? { diagnosis_basis: diag.diagnosis_basis as DiagnosisBasis }
+        : {}),
       root_cause: (diag.root_cause ?? null) as string | null,
       confidence: diag.confidence as ConfidenceLevel,
       confidence_justification: diag.confidence_justification,

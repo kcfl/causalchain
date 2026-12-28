@@ -522,10 +522,11 @@ describe('runInvestigation', () => {
       }
     }
 
-    // Verify array-index citation resolution against pipeline_health_api consumer_details
+    // Verify array-index citation resolution and diagnosis_basis validation
     const workerParsed = parseInvestigationReport(workerUnreachableFixture);
     expect(workerParsed?.schema_version).toBe('2');
     if (workerParsed?.schema_version === '2') {
+      expect(workerParsed.diagnosis.diagnosis_basis).toBe('observed_probe_failure');
       expect(workerParsed.usage.tokens_reported).toBe(true);
       expect(workerParsed.usage.prompt_tokens).toBe(1620);
       expect(
@@ -536,6 +537,16 @@ describe('runInvestigation', () => {
         ),
       ).toMatchObject({ found: true, value: 299000 });
     }
+    const legacyV2NoBasis = structuredClone(workerUnreachableFixture) as Record<string, unknown>;
+    delete (legacyV2NoBasis.diagnosis as Record<string, unknown>).diagnosis_basis;
+    const parsedLegacyV2 = parseInvestigationReport(legacyV2NoBasis);
+    expect(parsedLegacyV2?.schema_version).toBe('2');
+    if (parsedLegacyV2?.schema_version === '2') {
+      expect(parsedLegacyV2.diagnosis.diagnosis_basis).toBeUndefined();
+    }
+    const badBasis = structuredClone(workerUnreachableFixture);
+    (badBasis.diagnosis as { diagnosis_basis: string }).diagnosis_basis = 'guessed_cause';
+    expect(parseInvestigationReport(badBasis)).toBeNull();
 
     // Verify null token counts are preserved (not coerced to 0) when tokens_reported is false
     const backlogParsed = parseInvestigationReport(publicationBacklogFixture);
