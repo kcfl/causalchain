@@ -49,6 +49,13 @@ _DESTRUCTIVE_OR_AUTO_EXEC_RE = re.compile(
 _RESTART_ACTION_RE = re.compile(r"\b(?:restart|start|reboot|redeploy|kill|stop)\b", re.IGNORECASE)
 _WORKER_TARGET_RE = re.compile(r"\b(?:tracking[- ]?)?worker\b", re.IGNORECASE)
 _PUBLISHER_TARGET_RE = re.compile(r"\b(?:outbox[- ]?)?publisher\b", re.IGNORECASE)
+_PUB_DRAIN_VALIDATION_RE = re.compile(
+    r"\b(?:pending_count|pending\s+(?:rows?|events?|count|outbox)|outbox[.\s_]+pending|"
+    r"outbox[.\s_]+status|published|publication\s+(?:drain|resum)|"
+    r"drain(?:s|ed|ing)?\s+(?:the\s+)?(?:pending|outbox)|"
+    r"backlog\s+(?:clears?|drains?|drops?|zero|0)|oldest_pending_age)\b",
+    re.IGNORECASE,
+)
 
 PIPELINE_HEALTH_TOOL_NAME = "get_pipeline_health"
 ALLOWED_V2_TOOL_NAMES: tuple[str, ...] = (ALLOWED_TOOL_NAME, PIPELINE_HEALTH_TOOL_NAME)
@@ -1179,10 +1186,8 @@ def validate_v2_report_draft(
         vc_text = " ".join(
             f"{vc.check} {vc.success_criteria}" for vc in rec.validation_checks
         ).lower()
-        if (
-            draft.detection.failure_domain == "outbox_publication"
-            and any(tok in vc_text for tok in ("worker_probe", "stream entries", "lag drains"))
-            and not any(tok in vc_text for tok in ("publisher", "outbox", "pending"))
+        if draft.detection.failure_domain == "outbox_publication" and not (
+            _PUB_DRAIN_VALIDATION_RE.search(vc_text)
         ):
             raise ValueError("validation_check_domain_mismatch")
         if (

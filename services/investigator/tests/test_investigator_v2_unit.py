@@ -1355,7 +1355,7 @@ async def test_v2_publisher_timeout_logs_diagnostics_and_fails_over(
             "validation_checks": [
                 {
                     "check": "GET /api/v1/pipeline/health",
-                    "success_criteria": "publisher_probe.status == healthy.",
+                    "success_criteria": "publisher_probe.status == healthy and pending_count == 0.",
                     "read_only": True,
                 }
             ],
@@ -1977,6 +1977,32 @@ async def test_v2_validation_check_domain_mismatch_enforces_component_criteria()
     fixed_pub["recommendation"]["validation_checks"][0]["success_criteria"] = (
         "publisher_probe.status==healthy and outbox.pending_count==0."
     )
+    # Exact previous B1/B2 bypass ("publisher" present, no pending outbox drainage check).
+    for bypassed_criteria in (
+        "publisher_probe.status==healthy and lag drains.",
+        "publisher_probe.status==healthy.",
+    ):
+        bypassed_pub = json.loads(json.dumps(copied_worker_vc))
+        bypassed_pub["recommendation"]["validation_checks"][0]["success_criteria"] = (
+            bypassed_criteria
+        )
+        llm_bypass = _ScriptedLLM([_json_reply(bypassed_pub), _json_reply(fixed_pub)])
+        rep_fix = await TrackingInvestigatorV2(
+            evidence_tool=tool_pub, llm_clients=[llm_bypass]
+        ).investigate(_make_request())
+        assert rep_fix.usage.attempts[0].error_code == "validation_check_domain_mismatch"
+        assert "pending_count==0" in rep_fix.recommendation.validation_checks[0].success_criteria
+
+    # Equivalent publication check (outbox.status==PUBLISHED) is accepted.
+    equiv_pub = json.loads(json.dumps(copied_worker_vc))
+    equiv_pub["recommendation"]["validation_checks"][0]["success_criteria"] = (
+        "publisher_probe.status==healthy and outbox.status==PUBLISHED."
+    )
+    rep_equiv = await TrackingInvestigatorV2(
+        evidence_tool=tool_pub, llm_clients=[_ScriptedLLM([_json_reply(equiv_pub)])]
+    ).investigate(_make_request())
+    assert rep_equiv.recommendation_status == "proposed"
+
     llm_pub = _ScriptedLLM([_json_reply(copied_worker_vc), _json_reply(fixed_pub)])
     rep_pub = await TrackingInvestigatorV2(
         evidence_tool=tool_pub, llm_clients=[llm_pub]

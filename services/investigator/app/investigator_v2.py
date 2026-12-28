@@ -123,10 +123,11 @@ def _correction_instruction_for(reason: str) -> str:
         )
     if reason == "validation_check_domain_mismatch":
         return (
-            "Make validation_checks[].success_criteria match failure_domain: "
-            "outbox_publication validates publisher_probe.status==healthy and "
-            "outbox.pending_count==0 (not worker lag/stream entries); worker_runtime "
-            "validates worker_probe.status==healthy and projection lag drainage. "
+            "Make validation_checks[].success_criteria verify recovery for failure_domain: "
+            "outbox_publication must verify pending outbox drainage or publication progress "
+            "(e.g., publisher_probe.status==healthy and outbox.pending_count==0 or "
+            "outbox.status==PUBLISHED), not worker lag alone; worker_runtime validates "
+            "worker_probe.status==healthy and projection lag drainage. "
             "Emit ONLY one valid v2 JSON object."
         )
     return (
