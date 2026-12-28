@@ -13,18 +13,18 @@ Concise walkthrough for judges. Keeps **verified live telemetry** distinct from 
 ## Segment 1 — Architecture & Safety Boundary (30s)
 
 - **Show:** `GET /api/v1/pipeline/health` (`200`), `tracking-worker:9102` and `outbox-publisher:9101` (internal bridge only, no host ports).
-- **Say:** *"CausalChain separates ingestion (`scanner`), authoritative storage (`postgres:17`), relay (`outbox-publisher` → Redis Streams AOF/`noeviction`), projection (`tracking-worker`), read-only evidence (`api` using `api_readonly`), and AI investigation (`investigator` with zero DB/Redis credentials). Level 2 deterministically pre-collects `get_tracking_evidence` (and, for known shipments, `get_pipeline_health` once per investigation — shared across provider failover) and then runs **one** synthesis LLM call with `tools=[]` (`tools`/`tool_choice` omitted, `response_format: json_object`, `max_tokens: 1600`, and `chat_template_kwargs.enable_thinking: false` on NVIDIA endpoints only)."*
+- **Say:** *"CausalChain separates ingestion (`scanner`), authoritative storage (`postgres:17`), relay (`outbox-publisher` → Redis Streams AOF/`noeviction`), projection (`tracking-worker`), read-only evidence (`api` using `api_readonly`), and AI investigation (`investigator` with zero DB/Redis credentials). Level 2 deterministically pre-collects `get_tracking_evidence` (and, for known shipments, `get_pipeline_health` once per investigation), supplies server-derived `valid_field_paths` and observed boundary exclusions, and runs **one** `tools=[]` synthesis call (`response_format: json_object`, `max_tokens: 1600`, NVIDIA-only `enable_thinking: false`), with at most one bounded schema-correction retry if a recoverable format or domain error occurs."*
 
 ## Segment 2 — Worker Probe Failure & Recovery (75s)
 
 - **Action:** Stop `tracking-worker`, append event `seq 2` (`PICKED_UP`) through `scanner`, poll until `outbox.status == "PUBLISHED"`, `accepted_sequence == 2`, `projected_sequence == 1`, `redis_consumer_group.lag == 1`, and `worker_probe.status == "unavailable"`.
 - **Call:** `POST /api/v2/investigations` with a **neutral** `STALE_TRACKING` alert (no hint of the stopped worker).
 - **Point out:**
-  - Deterministic pre-collection: `ev-1` (`get_tracking_evidence`) + `ev-2` (`get_pipeline_health`), then **1** no-tools JSON synthesis call inside the `60s` deadline (no repeated tool calls possible).
-  - `diagnosis.diagnosis_basis == "observed_probe_failure"` (not `confirmed_root_cause`).
-  - `root_cause` never claims the worker process definitely stopped — a timeout/DNS error cannot prove process exit without container logs.
+  - Deterministic pre-collection: `ev-1` (`get_tracking_evidence`) + `ev-2` (`get_pipeline_health`) + `server_derived_context` (`valid_field_paths`, `observed_boundary`, `excluded_incident_domains`), then **1** no-tools JSON synthesis call (plus at most **1** bounded repair retry inside the `60s` deadline if needed; all calls logged in `usage.attempts[]`).
+  - Non-empty `causal_chain` required on `incident` reports (`step`, `component`, `observation`, `evidence_refs`, `field_paths`); invented paths are rejected.
+  - `diagnosis.diagnosis_basis == "observed_probe_failure"` (not `confirmed_root_cause`) marks the observed failure boundary — never claims the worker process definitely stopped.
   - `confidence` stays below `"high"`.
-  - Conditional human-review recommendation includes prerequisites, risks/mitigations, `read_only=true` validation checks, and rollback steps.
+  - Conditional, reversible human-review recommendation (inspect logs first; restart only if confirmed faulty) includes prerequisites, impact, risks/mitigations, `read_only=true` validation checks, and rollback steps.
 - **Recovery:** Start `tracking-worker`, wait until `projection_caught_up == true` (`seq 2 == seq 2`) and `worker_probe.status == "healthy"`.
 
 ## Segment 3 — Publisher Backlog with Healthy Worker (60s)
@@ -41,7 +41,7 @@ Concise walkthrough for judges. Keeps **verified live telemetry** distinct from 
 - **Point out:**
   - Fast path: unknown/unavailable shipments **skip** `get_pipeline_health` during pre-collection and pass only `ev-1` to the single no-tools synthesis call.
   - `classification == "inconclusive"`, `diagnosis_basis == "inconclusive"`, `severity == "none"`, `confidence == "none"`.
-  - `root_cause == null`, **`recommendation == null`**, `approval_package.status == "withheld"`, explicit `withheld_reason`.
+  - `causal_chain: []` remains valid on `inconclusive` and `false_alarm`; `root_cause == null`, **`recommendation == null`**, `approval_package.status == "withheld"`, explicit `withheld_reason`.
   - Recovered (`caught_up == true`) discipline: backend pre-collects `get_pipeline_health` once before the single `tools=[]` synthesis call so `caught_up == true` cannot be labeled `false_alarm` when `get_pipeline_health` reports an active platform anomaly.
 
 ## Segment 5 — Human Approval Boundary & Honest Usage (45s)

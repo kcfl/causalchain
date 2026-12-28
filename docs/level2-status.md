@@ -14,6 +14,8 @@ This document strictly distinguishes **mocked unit/fixture tests**, **live Docke
 | `19766ed` | Reliability hardening (`diagnosis_basis`, banned stopped-worker/publisher claims, `not_configured` handling, false-alarm anomaly gate, recommendation domain/safety guardrails) and `docs/level2-submission/` templates |
 | `69b1817` | Bounded no-tools finalization, deduplication, compacted prompt, and sanitized turn/timeout diagnostics (PR #15 5/5 CI passed) |
 | `5bc708a` | Deterministic read-only pre-collection + single `tools=[]` synthesis call, NVIDIA-only `enable_thinking: false`, `response_format: json_object`, `max_tokens=1600`, `min_length=1` prompt audit + validated `inconclusive` example (PR #15 5/5 CI passed) |
+| `b0e98d8` | Submission docs synced to single-synthesis flow; `total_tokens > prompt + completion` test (docs/test-only) |
+| `9141e7c` | Dynamic `server_derived_context` (`valid_field_paths`, `excluded_incident_domains`), mandatory non-empty `causal_chain` on incidents, conditional `incident` prompt example, and at most 1 bounded repair retry (PR #15 5/5 CI passed; runtime frozen for live verification) |
 
 All Level 1 endpoints, schemas (`schema_version: "1"`), validation logic, and `docs/submission/` evidence remain preserved without modification.
 
@@ -22,7 +24,7 @@ All Level 1 endpoints, schemas (`schema_version: "1"`), validation logic, and `d
 | Service | Checks | Result |
 | --- | --- | --- |
 | `services/api` | `ruff check .`, `ruff format --check .`, `pytest -m "not integration"` | **Pass** — `52 passed, 4 deselected` (`7` new `test_pipeline_health_unit.py` tests + `45` existing) |
-| `services/investigator` | `ruff check .`, `ruff format --check .`, `pytest -m "not integration"` | **Pass** — `75 passed` on `5bc708a` (`51` existing Level 1 + `24` Level 2 tests, incl. all 4 illustrative fixtures) |
+| `services/investigator` | `ruff check .`, `ruff format --check .`, `pytest -m "not integration"` | **Pass** — `82 passed in 7.48s` on `9141e7c` (`51` existing Level 1 + `31` Level 2 tests, incl. all 4 illustrative fixtures and both prompt examples) |
 | `services/scanner` | `ruff check .`, `pytest -m "not integration"` | **Pass** — `16 passed, 17 deselected` |
 | `services/pipeline` | `ruff check .`, `pytest -m "not integration"` | **Pass** — `8 passed, 11 deselected` |
 | Compose schema | `docker compose config --quiet` | **Pass** — exit `0` |

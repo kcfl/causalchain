@@ -49,8 +49,9 @@ See [`docs/architecture.md`](./docs/architecture.md) for the full target archite
 ## Prerequisites
 
 - Docker Desktop with Compose v2+ and WSL2 backend (Linux containers)
-- No AI API keys, GPU, or manual `.env` file required to start the stack (`investigator` starts healthy on `/health/live` and reports `503` on `/health/ready` / `POST /api/v1/investigations` until an LLM provider is configured)
-- To run model-backed investigations, supply `INVESTIGATOR_LLM_BASE_URL`, `INVESTIGATOR_LLM_MODEL`, and `INVESTIGATOR_LLM_API_KEY` (and optional `INVESTIGATOR_FALLBACK_LLM_*`) via process environment or an ignored local `.env` — never commit keys to Git
+- Node.js 24+ and npm (only required if running the optional `apps/web` dashboard locally)
+- No AI API keys, GPU, or manual `.env` file required to start the backend stack (`investigator` starts healthy on `/health/live` and reports `503` on `/health/ready` / `POST /api/v1/investigations` / `POST /api/v2/investigations` until an LLM provider is configured)
+- To run model-backed investigations, supply `INVESTIGATOR_LLM_BASE_URL`, `INVESTIGATOR_LLM_MODEL`, and `INVESTIGATOR_LLM_API_KEY` (and optional `INVESTIGATOR_FALLBACK_LLM_*`, `INVESTIGATOR_LLM_DISABLE_THINKING`, `INVESTIGATOR_LLM_JSON_MODE`, `INVESTIGATOR_LLM_MAX_TOKENS`) via process environment or an ignored local `.env` — never commit keys to Git (re-run `docker compose up -d --force-recreate investigator` after changing env vars)
 
 ## Quick Start
 
@@ -98,8 +99,9 @@ Backward-compatible Level 2 additions (`schema_version: "2"` — Level 1 endpoin
 - **Contract & fixtures:** [`docs/level2-investigation-contract.md`](./docs/level2-investigation-contract.md) and 4 validated illustrative fixtures in `docs/level2-examples/` (schema fixtures, not live provider outputs).
 - **Updated design overview (PDF):** [`docs/level2-design.pdf`](./docs/level2-design.pdf)
 - **Verification status & live infrastructure evidence:** [`docs/level2-status.md`](./docs/level2-status.md)
-- **New read-only endpoints:** `GET /api/v1/pipeline/health` on `api` (`:8000`, `api_readonly` PG + Redis `XINFO GROUPS`/`CONSUMERS` + bounded internal probes of `outbox-publisher:9101` and `tracking-worker:9102`) and `POST /api/v2/investigations` on `investigator` (`:8002`, CLI `--schema-version 2`, `execution_allowed: false`, untrusted-data isolation, honest nullable token accounting).
-- **Current limitation:** Live model-backed Level 2 runs require locally configured `INVESTIGATOR_LLM_*` credentials; live token totals are unrecorded on Laptop B.
+- **New read-only endpoints:** `GET /api/v1/pipeline/health` on `api` (`:8000`, `api_readonly` PG + Redis `XINFO GROUPS`/`CONSUMERS` + bounded internal probes of `outbox-publisher:9101` and `tracking-worker:9102`) and `POST /api/v2/investigations` on `investigator` (`:8002`, CLI `--schema-version 2`, deterministic pre-collection + single `tools=[]` synthesis call with `valid_field_paths` context and at most 1 bounded repair retry, `execution_allowed: false`, untrusted-data isolation, honest nullable token accounting).
+- **Submission templates & audit tool:** [`docs/level2-submission/`](./docs/level2-submission/) (`README.md`, `prompts-and-config.md`, `demo-script.md`, `live-demo-runbook.md`, `traces.md`, `usage.md`) and `scripts/audit_level2_evidence.py`.
+- **Current limitation:** Live model-backed Level 2 runs require locally configured `INVESTIGATOR_LLM_*` credentials; live token totals remain pending Laptop A verification on `9141e7c`.
 
 ## Key Endpoints
 
@@ -110,11 +112,13 @@ Backward-compatible Level 2 additions (`schema_version: "2"` — Level 1 endpoin
 | `api` (`:8000`) | `GET` | `/api/v1/system/status` | Service name, version, UTC timestamp, uptime, readiness, and latencies |
 | `api` (`:8000`) | `GET` | `/api/v1/tracking/{tracking_id}` | Projected tracking history (`200`, `202 PROCESSING`, `404`, `422`, `503`) |
 | `api` (`:8000`) | `GET` | `/api/v1/tracking/{tracking_id}/evidence` | Read-only snapshot across ingestion, outbox, projection, and group-wide Redis |
+| `api` (`:8000`) | `GET` | `/api/v1/pipeline/health` | Read-only outbox/projection/Redis summary + internal worker & publisher probes (Level 2) |
 | `scanner` (`:8001`) | `POST` | `/api/v1/shipments` | Create shipment + initial event + transactional outbox row |
 | `scanner` (`:8001`) | `POST` | `/api/v1/shipments/{tracking_id}/events` | Append valid shipment event + transactional outbox row |
 | `investigator` (`:8002`) | `GET` | `/health/live` | Investigator process liveness (`200`) |
 | `investigator` (`:8002`) | `GET` | `/health/ready` | Checks LLM config presence and `api` reachability only (does **not** call the model) |
-| `investigator` (`:8002`) | `POST` | `/api/v1/investigations` | Run one read-only `STALE_TRACKING` investigation (`200`, `422`, `502`, `503`, `504`) |
+| `investigator` (`:8002`) | `POST` | `/api/v1/investigations` | Run one read-only Level 1 `STALE_TRACKING` investigation (`200`, `422`, `502`, `503`, `504`) |
+| `investigator` (`:8002`) | `POST` | `/api/v2/investigations` | Run one read-only Level 2 investigation (`200`, `422`, `502`, `503`, `504`) |
 
 Interactive OpenAPI documentation is available at `/docs` on each HTTP service.
 
