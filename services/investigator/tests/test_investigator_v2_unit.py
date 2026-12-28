@@ -459,10 +459,6 @@ async def test_v2_incident_worker_unreachable_with_token_usage_and_approval() ->
     )
     llm = _ScriptedLLM(
         [
-            _tool_reply(
-                [("c1", "get_tracking_evidence", {"tracking_id": "CC-L2-001"})],
-                usage=TokenUsage(prompt_tokens=100, completion_tokens=20, total_tokens=120),
-            ),
             _json_reply(
                 _incident_draft(),
                 usage=TokenUsage(prompt_tokens=300, completion_tokens=150, total_tokens=450),
@@ -489,17 +485,16 @@ async def test_v2_incident_worker_unreachable_with_token_usage_and_approval() ->
     assert report.safety.automatic_remediation_performed is False
     assert report.safety.untrusted_evidence_isolated is True
     assert report.usage.tokens_reported is True
-    assert report.usage.prompt_tokens == 400
-    assert report.usage.completion_tokens == 170
-    assert report.usage.total_tokens == 570
+    assert report.usage.prompt_tokens == 300
+    assert report.usage.completion_tokens == 150
+    assert report.usage.total_tokens == 450
     assert len(report.usage.tool_calls) == 2
-    assert llm.seen_tool_names[0] == ["get_tracking_evidence", "get_pipeline_health"]
-    assert llm.seen_tool_names[1] == []
-    # Verify tool/auto-collected payloads were wrapped in the untrusted-data envelope.
+    assert llm.seen_tool_names == [[]]
+    # Verify pre-collected evidence payloads were wrapped in the untrusted-data envelope.
     wrapped_msgs = [
         m
-        for m in llm.seen_messages[-1]
-        if m["role"] == "tool" or (m["role"] == "user" and "untrusted_evidence" in m["content"])
+        for m in llm.seen_messages[0]
+        if m["role"] == "user" and "untrusted_evidence" in m["content"]
     ]
     assert len(wrapped_msgs) == 2
     assert all(json.loads(m["content"])["untrusted_evidence"] is True for m in wrapped_msgs)
@@ -564,17 +559,7 @@ async def test_v2_publication_backlog_and_null_usage() -> None:
             "rollback_procedure": ["Stop outbox-publisher; rows stay durable in PostgreSQL."],
         },
     )
-    llm = _ScriptedLLM(
-        [
-            _tool_reply(
-                [
-                    ("c1", "get_tracking_evidence", {"tracking_id": "CC-L2-001"}),
-                    ("c2", "get_pipeline_health", {}),
-                ]
-            ),
-            _json_reply(draft),
-        ]
-    )
+    llm = _ScriptedLLM([_json_reply(draft)])
     report = await TrackingInvestigatorV2(evidence_tool=tool, llm_clients=[llm]).investigate(
         _make_request()
     )
@@ -594,12 +579,6 @@ async def test_v2_rejects_unsupported_stopped_worker_and_overconfidence() -> Non
     )
     bad_llm = _ScriptedLLM(
         [
-            _tool_reply(
-                [
-                    ("c1", "get_tracking_evidence", {"tracking_id": "CC-L2-001"}),
-                    ("c2", "get_pipeline_health", {}),
-                ]
-            ),
             _json_reply(
                 _incident_draft(
                     root_cause="The tracking worker has stopped consuming events.",
@@ -616,12 +595,6 @@ async def test_v2_rejects_unsupported_stopped_worker_and_overconfidence() -> Non
     # High confidence without direct root-cause evidence MUST be rejected.
     overconfident_llm = _ScriptedLLM(
         [
-            _tool_reply(
-                [
-                    ("c1", "get_tracking_evidence", {"tracking_id": "CC-L2-001"}),
-                    ("c2", "get_pipeline_health", {}),
-                ]
-            ),
             _json_reply(
                 _incident_draft(
                     domain="tracking_projection",
@@ -655,12 +628,7 @@ async def test_v2_false_alarm_and_insufficient_evidence_withhold_recommendation(
             ),
         ),
     )
-    llm_ok = _ScriptedLLM(
-        [
-            _tool_reply([("c1", "get_tracking_evidence", {"tracking_id": "CC-L2-001"})]),
-            _json_reply(_false_alarm_draft()),
-        ]
-    )
+    llm_ok = _ScriptedLLM([_json_reply(_false_alarm_draft())])
     rep_fa = await TrackingInvestigatorV2(evidence_tool=tool_ok, llm_clients=[llm_ok]).investigate(
         _make_request()
     )
@@ -675,12 +643,7 @@ async def test_v2_false_alarm_and_insufficient_evidence_withhold_recommendation(
     # Reject non-null recommendation on false alarm.
     bad_fa = _false_alarm_draft()
     bad_fa["recommendation"] = _incident_draft(refs=["ev-1"])["recommendation"]
-    llm_bad_fa = _ScriptedLLM(
-        [
-            _tool_reply([("c1", "get_tracking_evidence", {"tracking_id": "CC-L2-001"})]),
-            _json_reply(bad_fa),
-        ]
-    )
+    llm_bad_fa = _ScriptedLLM([_json_reply(bad_fa)])
     with pytest.raises(
         InvalidModelOutputError, match="recommendation_must_be_withheld_on_false_alarm"
     ):
@@ -692,12 +655,7 @@ async def test_v2_false_alarm_and_insufficient_evidence_withhold_recommendation(
     tool_404 = _make_tool(
         httpx.Response(404, json={"detail": "Shipment not found.", "error_code": "NOT_FOUND"})
     )
-    llm_404 = _ScriptedLLM(
-        [
-            _tool_reply([("c1", "get_tracking_evidence", {"tracking_id": "CC-L2-001"})]),
-            _json_reply(_inconclusive_draft()),
-        ]
-    )
+    llm_404 = _ScriptedLLM([_json_reply(_inconclusive_draft())])
     rep_404 = await TrackingInvestigatorV2(
         evidence_tool=tool_404, llm_clients=[llm_404]
     ).investigate(_make_request())
@@ -725,17 +683,7 @@ async def test_v2_invalid_causal_chain_field_paths_rejected() -> None:
             }
         ]
     )
-    llm = _ScriptedLLM(
-        [
-            _tool_reply(
-                [
-                    ("c1", "get_tracking_evidence", {"tracking_id": "CC-L2-001"}),
-                    ("c2", "get_pipeline_health", {}),
-                ]
-            ),
-            _json_reply(bad_draft),
-        ]
-    )
+    llm = _ScriptedLLM([_json_reply(bad_draft)])
     with pytest.raises(InvalidModelOutputError, match="nonexistent_field_path"):
         await TrackingInvestigatorV2(evidence_tool=tool, llm_clients=[llm]).investigate(
             _make_request()
@@ -752,7 +700,6 @@ async def test_v2_prompt_injection_isolated_and_disallowed_tools_blocked() -> No
     # Disallowed tool call triggered by injected text must fail immediately.
     llm_hijacked = _ScriptedLLM(
         [
-            _tool_reply([("c1", "get_tracking_evidence", {"tracking_id": "CC-L2-001"})]),
             _tool_reply([("c2", "run_sql", {"query": "DROP TABLE shipments"})]),
         ]
     )
@@ -764,12 +711,7 @@ async def test_v2_prompt_injection_isolated_and_disallowed_tools_blocked() -> No
     # Extra field trying to set execution_allowed=true in draft JSON is rejected by strict schema.
     evil_draft = _false_alarm_draft()
     evil_draft["execution_allowed"] = True
-    llm_extra = _ScriptedLLM(
-        [
-            _tool_reply([("c1", "get_tracking_evidence", {"tracking_id": "CC-L2-001"})]),
-            _json_reply(evil_draft),
-        ]
-    )
+    llm_extra = _ScriptedLLM([_json_reply(evil_draft)])
     with pytest.raises(InvalidModelOutputError, match="invalid_report_schema:extra_field"):
         await TrackingInvestigatorV2(evidence_tool=tool, llm_clients=[llm_extra]).investigate(
             _make_request()
@@ -786,13 +728,6 @@ async def test_v2_provider_failover_partial_usage_remains_null_and_timeout() -> 
     primary = _ScriptedLLM([ModelUnavailableError("http_429")], provider="gemini", model="g-1")
     fallback = _ScriptedLLM(
         [
-            _tool_reply(
-                [
-                    ("c1", "get_tracking_evidence", {"tracking_id": "CC-L2-001"}),
-                    ("c2", "get_pipeline_health", {}),
-                ],
-                usage=TokenUsage(prompt_tokens=150, completion_tokens=30, total_tokens=180),
-            ),
             _json_reply(
                 _incident_draft(),
                 usage=TokenUsage(prompt_tokens=250, completion_tokens=120, total_tokens=370),
@@ -808,21 +743,13 @@ async def test_v2_provider_failover_partial_usage_remains_null_and_timeout() -> 
     assert len(report.usage.attempts) == 2
     assert report.usage.attempts[0].status == "failed"
     assert report.usage.attempts[0].prompt_tokens is None
-    assert report.usage.attempts[1].prompt_tokens == 400
+    assert report.usage.attempts[1].prompt_tokens == 250
     assert report.usage.tokens_reported is False
     assert report.usage.total_tokens is None
 
     # Primary hangs, fallback succeeds inside total deadline.
     fallback2 = _ScriptedLLM(
-        [
-            _tool_reply(
-                [
-                    ("c1", "get_tracking_evidence", {"tracking_id": "CC-L2-001"}),
-                    ("c2", "get_pipeline_health", {}),
-                ]
-            ),
-            _json_reply(_incident_draft()),
-        ],
+        [_json_reply(_incident_draft())],
         provider="nvidia_nemotron",
         model="nemotron-1",
     )
@@ -888,17 +815,7 @@ async def test_v2_http_endpoint_and_openapi_preserve_v1() -> None:
         httpx.Response(200, json=_evidence_payload()),
         httpx.Response(200, json=_pipeline_payload()),
     )
-    llm = _ScriptedLLM(
-        [
-            _tool_reply(
-                [
-                    ("c1", "get_tracking_evidence", {"tracking_id": "CC-L2-001"}),
-                    ("c2", "get_pipeline_health", {}),
-                ]
-            ),
-            _json_reply(_incident_draft()),
-        ]
-    )
+    llm = _ScriptedLLM([_json_reply(_incident_draft())])
     app = create_app(settings=Settings(), evidence_tool=tool, llm_clients=[llm])
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         resp = await client.post(
@@ -961,33 +878,13 @@ async def test_v2_worker_timeout_blocks_stopped_worker_and_confirmed_root_cause(
             "overconfident_diagnosis_without_direct_root_cause_evidence",
         ),
     ]:
-        llm = _ScriptedLLM(
-            [
-                _tool_reply(
-                    [
-                        ("c1", "get_tracking_evidence", {"tracking_id": "CC-L2-001"}),
-                        ("c2", "get_pipeline_health", {}),
-                    ]
-                ),
-                _json_reply(bad_draft),
-            ]
-        )
+        llm = _ScriptedLLM([_json_reply(bad_draft)])
         with pytest.raises(InvalidModelOutputError, match=err_match):
             await TrackingInvestigatorV2(evidence_tool=tool, llm_clients=[llm]).investigate(
                 _make_request()
             )
 
-    ok_llm = _ScriptedLLM(
-        [
-            _tool_reply(
-                [
-                    ("c1", "get_tracking_evidence", {"tracking_id": "CC-L2-001"}),
-                    ("c2", "get_pipeline_health", {}),
-                ]
-            ),
-            _json_reply(_incident_draft(diagnosis_basis="observed_probe_failure")),
-        ]
-    )
+    ok_llm = _ScriptedLLM([_json_reply(_incident_draft(diagnosis_basis="observed_probe_failure"))])
     rep = await TrackingInvestigatorV2(evidence_tool=tool, llm_clients=[ok_llm]).investigate(
         _make_request()
     )
@@ -1002,12 +899,6 @@ async def test_v2_healthy_worker_with_projection_lag_rejects_domain_and_blind_re
     )
     bad_dom = _ScriptedLLM(
         [
-            _tool_reply(
-                [
-                    ("c1", "get_tracking_evidence", {"tracking_id": "CC-L2-001"}),
-                    ("c2", "get_pipeline_health", {}),
-                ]
-            ),
             _json_reply(
                 _incident_draft(
                     domain="worker_runtime",
@@ -1028,17 +919,7 @@ async def test_v2_healthy_worker_with_projection_lag_rejects_domain_and_blind_re
         diagnosis_basis="suspected_component_failure",
         root_cause=None,
     )
-    bad_rec_llm = _ScriptedLLM(
-        [
-            _tool_reply(
-                [
-                    ("c1", "get_tracking_evidence", {"tracking_id": "CC-L2-001"}),
-                    ("c2", "get_pipeline_health", {}),
-                ]
-            ),
-            _json_reply(bad_rec),
-        ]
-    )
+    bad_rec_llm = _ScriptedLLM([_json_reply(bad_rec)])
     with pytest.raises(InvalidModelOutputError, match="recommendation_contradicts_healthy_probe"):
         await TrackingInvestigatorV2(evidence_tool=tool, llm_clients=[bad_rec_llm]).investigate(
             _make_request()
@@ -1046,12 +927,6 @@ async def test_v2_healthy_worker_with_projection_lag_rejects_domain_and_blind_re
 
     ok_llm = _ScriptedLLM(
         [
-            _tool_reply(
-                [
-                    ("c1", "get_tracking_evidence", {"tracking_id": "CC-L2-001"}),
-                    ("c2", "get_pipeline_health", {}),
-                ]
-            ),
             _json_reply(
                 _incident_draft(
                     domain="tracking_projection",
@@ -1111,17 +986,7 @@ async def test_v2_unconfigured_probes_block_probe_failure_and_restarts() -> None
             "recommendation_unsupported_by_unconfigured_probe",
         ),
     ]:
-        llm = _ScriptedLLM(
-            [
-                _tool_reply(
-                    [
-                        ("c1", "get_tracking_evidence", {"tracking_id": "CC-L2-001"}),
-                        ("c2", "get_pipeline_health", {}),
-                    ]
-                ),
-                _json_reply(bad_draft),
-            ]
-        )
+        llm = _ScriptedLLM([_json_reply(bad_draft)])
         with pytest.raises(InvalidModelOutputError, match=err_match):
             await TrackingInvestigatorV2(evidence_tool=tool, llm_clients=[llm]).investigate(
                 _make_request()
@@ -1129,12 +994,6 @@ async def test_v2_unconfigured_probes_block_probe_failure_and_restarts() -> None
 
     ok_llm = _ScriptedLLM(
         [
-            _tool_reply(
-                [
-                    ("c1", "get_tracking_evidence", {"tracking_id": "CC-L2-001"}),
-                    ("c2", "get_pipeline_health", {}),
-                ]
-            ),
             _json_reply(
                 _incident_draft(
                     diagnosis_basis="suspected_component_failure",
@@ -1193,17 +1052,7 @@ async def test_v2_publisher_backlog_blocks_stopped_publisher_and_worker_blame() 
             "recommendation_domain_mismatch",
         ),
     ]:
-        llm = _ScriptedLLM(
-            [
-                _tool_reply(
-                    [
-                        ("c1", "get_tracking_evidence", {"tracking_id": "CC-L2-001"}),
-                        ("c2", "get_pipeline_health", {}),
-                    ]
-                ),
-                _json_reply(bad_draft),
-            ]
-        )
+        llm = _ScriptedLLM([_json_reply(bad_draft)])
         with pytest.raises(InvalidModelOutputError, match=err_match):
             await TrackingInvestigatorV2(evidence_tool=tool, llm_clients=[llm]).investigate(
                 _make_request()
@@ -1215,12 +1064,7 @@ async def test_v2_conflicting_evidence_and_false_alarm_blocked_by_anomaly() -> N
     bad_ev["comparison"]["projected_sequence"] = 3
     bad_ev["comparison"]["accepted_sequence"] = 2
     tool_conflict = _make_tool(httpx.Response(200, json=bad_ev))
-    llm_inc = _ScriptedLLM(
-        [
-            _tool_reply([("c1", "get_tracking_evidence", {"tracking_id": "CC-L2-001"})]),
-            _json_reply(_inconclusive_draft()),
-        ]
-    )
+    llm_inc = _ScriptedLLM([_json_reply(_inconclusive_draft())])
     rep = await TrackingInvestigatorV2(
         evidence_tool=tool_conflict, llm_clients=[llm_inc]
     ).investigate(_make_request())
@@ -1229,7 +1073,6 @@ async def test_v2_conflicting_evidence_and_false_alarm_blocked_by_anomaly() -> N
 
     llm_bad = _ScriptedLLM(
         [
-            _tool_reply([("c1", "get_tracking_evidence", {"tracking_id": "CC-L2-001"})]),
             _json_reply(
                 _incident_draft(
                     refs=["ev-1"],
@@ -1259,17 +1102,7 @@ async def test_v2_conflicting_evidence_and_false_alarm_blocked_by_anomaly() -> N
             ),
         ),
     )
-    llm_fa = _ScriptedLLM(
-        [
-            _tool_reply(
-                [
-                    ("c1", "get_tracking_evidence", {"tracking_id": "CC-L2-001"}),
-                    ("c2", "get_pipeline_health", {}),
-                ]
-            ),
-            _json_reply(_false_alarm_draft()),
-        ]
-    )
+    llm_fa = _ScriptedLLM([_json_reply(_false_alarm_draft())])
     with pytest.raises(InvalidModelOutputError, match="false_alarm_blocked_by_pipeline_anomaly"):
         await TrackingInvestigatorV2(evidence_tool=tool_anom, llm_clients=[llm_fa]).investigate(
             _make_request()
@@ -1283,17 +1116,7 @@ async def test_v2_unsafe_remediation_and_missing_probe_ref_rejected() -> None:
     )
     destructive = _incident_draft()
     destructive["recommendation"]["ordered_steps"] = ["Run DROP TABLE shipment_outbox;"]
-    llm_dest = _ScriptedLLM(
-        [
-            _tool_reply(
-                [
-                    ("c1", "get_tracking_evidence", {"tracking_id": "CC-L2-001"}),
-                    ("c2", "get_pipeline_health", {}),
-                ]
-            ),
-            _json_reply(destructive),
-        ]
-    )
+    llm_dest = _ScriptedLLM([_json_reply(destructive)])
     with pytest.raises(InvalidModelOutputError, match="unsafe_remediation_action"):
         await TrackingInvestigatorV2(evidence_tool=tool, llm_clients=[llm_dest]).investigate(
             _make_request()
@@ -1304,12 +1127,7 @@ async def test_v2_unsafe_remediation_and_missing_probe_ref_rejected() -> None:
         diagnosis_basis="suspected_component_failure",
         confidence="low",
     )
-    llm_noprobe = _ScriptedLLM(
-        [
-            _tool_reply([("c1", "get_tracking_evidence", {"tracking_id": "CC-L2-001"})]),
-            _json_reply(no_probe_ref),
-        ]
-    )
+    llm_noprobe = _ScriptedLLM([_json_reply(no_probe_ref)])
     with pytest.raises(InvalidModelOutputError, match="recommendation_missing_probe_evidence"):
         await TrackingInvestigatorV2(evidence_tool=tool, llm_clients=[llm_noprobe]).investigate(
             _make_request()
@@ -1363,7 +1181,7 @@ async def test_llm_client_omits_tools_and_tool_choice_when_empty() -> None:
     assert seen_bodies[1]["tool_choice"] == "auto"
 
 
-async def test_v2_deduplicates_identical_tool_calls_and_preserves_refs() -> None:
+async def test_v2_precollects_both_tools_once_across_failover_and_single_turn() -> None:
     hits = {"tracking": 0, "pipeline": 0}
 
     def _handler(request: httpx.Request) -> httpx.Response:
@@ -1378,32 +1196,21 @@ async def test_v2_deduplicates_identical_tool_calls_and_preserves_refs() -> None
         timeout_seconds=2.0,
         transport=httpx.MockTransport(_handler),
     )
-    llm = _ScriptedLLM(
-        [
-            _tool_reply(
-                [
-                    ("c1", "get_tracking_evidence", {"tracking_id": "CC-L2-001"}),
-                    ("c2", "get_tracking_evidence", {"tracking_id": "CC-L2-001"}),
-                    ("c3", "get_pipeline_health", {}),
-                    ("c4", "get_pipeline_health", {}),
-                ]
-            ),
-            _json_reply(_incident_draft()),
-        ]
+    primary = _ScriptedLLM([ModelUnavailableError("http_429")], provider="gemini", model="g-1")
+    fallback = _ScriptedLLM(
+        [_json_reply(_incident_draft())],
+        provider="nvidia_nemotron",
+        model="nemotron-1",
     )
-    rep = await TrackingInvestigatorV2(evidence_tool=tool, llm_clients=[llm]).investigate(
-        _make_request()
-    )
+    rep = await TrackingInvestigatorV2(
+        evidence_tool=tool, llm_clients=[primary, fallback]
+    ).investigate(_make_request())
     assert hits == {"tracking": 1, "pipeline": 1}
     assert len(rep.evidence) == 2
     assert len(rep.usage.tool_calls) == 2
-    assert llm.seen_tool_names[1] == []
-    dup_msgs = [
-        json.loads(m["content"])
-        for m in llm.seen_messages[1]
-        if m["role"] == "tool" and "duplicate_request" in m["content"]
-    ]
-    assert [m["already_collected_ref"] for m in dup_msgs] == ["ev-1", "ev-2"]
+    assert primary.seen_tool_names == [[]]
+    assert fallback.seen_tool_names == [[]]
+    assert rep.usage.provider == "nvidia_nemotron"
 
 
 async def test_v2_caught_up_auto_collects_pipeline_and_blocks_final_tool_call() -> None:
@@ -1429,24 +1236,18 @@ async def test_v2_caught_up_auto_collects_pipeline_and_blocks_final_tool_call() 
         timeout_seconds=2.0,
         transport=httpx.MockTransport(_handler),
     )
-    llm_ok = _ScriptedLLM(
-        [
-            _tool_reply([("c1", "get_tracking_evidence", {"tracking_id": "CC-L2-001"})]),
-            _json_reply(_false_alarm_draft()),
-        ]
-    )
+    llm_ok = _ScriptedLLM([_json_reply(_false_alarm_draft())])
     rep = await TrackingInvestigatorV2(evidence_tool=tool, llm_clients=[llm_ok]).investigate(
         _make_request()
     )
     assert hits == {"tracking": 1, "pipeline": 1}
     assert len(rep.evidence) == 2
-    assert llm_ok.seen_tool_names[1] == []
+    assert llm_ok.seen_tool_names == [[]]
     assert rep.detection.classification == "false_alarm"
 
-    # Model trying to call a tool on the no-tools finalization turn fails deterministically.
+    # Model trying to call a tool on the no-tools synthesis call fails deterministically.
     llm_repeat = _ScriptedLLM(
         [
-            _tool_reply([("c1", "get_tracking_evidence", {"tracking_id": "CC-L2-001"})]),
             _tool_reply([("c2", "get_tracking_evidence", {"tracking_id": "CC-L2-001"})]),
         ]
     )
@@ -1471,17 +1272,12 @@ async def test_v2_unknown_id_skips_pipeline_health_and_finalizes_no_tools() -> N
         timeout_seconds=2.0,
         transport=httpx.MockTransport(_handler),
     )
-    llm = _ScriptedLLM(
-        [
-            _tool_reply([("c1", "get_tracking_evidence", {"tracking_id": "CC-L2-001"})]),
-            _json_reply(_inconclusive_draft()),
-        ]
-    )
+    llm = _ScriptedLLM([_json_reply(_inconclusive_draft())])
     rep = await TrackingInvestigatorV2(evidence_tool=tool, llm_clients=[llm]).investigate(
         _make_request()
     )
     assert hits == {"tracking": 1, "pipeline": 0}
-    assert llm.seen_tool_names[1] == []
+    assert llm.seen_tool_names == [[]]
     assert rep.detection.classification == "inconclusive"
 
 
@@ -1507,9 +1303,6 @@ async def test_v2_publisher_timeout_logs_diagnostics_and_fails_over(
         model_name = "gemini-slow"
         is_configured = True
 
-        def __init__(self) -> None:
-            self.calls = 0
-
         async def complete(
             self,
             messages: list[dict[str, Any]],
@@ -1517,10 +1310,8 @@ async def test_v2_publisher_timeout_logs_diagnostics_and_fails_over(
             *,
             timeout_override: float | None = None,
         ) -> LLMResponse:
-            _ = messages, tools, timeout_override
-            self.calls += 1
-            if self.calls == 1:
-                return _tool_reply([("c1", "get_tracking_evidence", {"tracking_id": "CC-L2-001"})])
+            _ = messages, timeout_override
+            assert tools == []
             await asyncio.sleep(5.0)
             raise AssertionError("should have timed out")
 
@@ -1553,10 +1344,7 @@ async def test_v2_publisher_timeout_logs_diagnostics_and_fails_over(
         },
     )
     fallback = _ScriptedLLM(
-        [
-            _tool_reply([("c1", "get_tracking_evidence", {"tracking_id": "CC-L2-001"})]),
-            _json_reply(pub_draft),
-        ],
+        [_json_reply(pub_draft)],
         provider="nvidia_nemotron",
         model="nemotron-fast",
     )
@@ -1568,11 +1356,139 @@ async def test_v2_publisher_timeout_logs_diagnostics_and_fails_over(
         primary_timeout_seconds=0.25,
     ).investigate(_make_request())
     assert rep.usage.provider == "nvidia_nemotron"
-    assert fallback.seen_tool_names[1] == []
+    assert fallback.seen_tool_names == [[]]
     timeout_logs = [
         r for r in caplog.records if r.getMessage() == "investigator_v2_provider_timed_out"
     ]
     assert len(timeout_logs) == 1
-    assert timeout_logs[0].rounds_completed == 1
+    assert timeout_logs[0].rounds_completed == 0
     assert timeout_logs[0].tool_names == ["get_tracking_evidence", "get_pipeline_health"]
     assert timeout_logs[0].failure_category == "timeout"
+
+
+async def test_llm_client_nvidia_disables_thinking_json_mode_and_truncation_log(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    seen_bodies: list[dict[str, Any]] = []
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        seen_bodies.append(json.loads(request.content.decode("utf-8")))
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "message": {"role": "assistant", "content": "{}"},
+                        "finish_reason": "length",
+                    }
+                ]
+            },
+        )
+
+    nvidia = ChatCompletionsClient(
+        provider="nvidia_nemotron",
+        base_url="https://integrate.api.nvidia.com/v1",
+        model="nvidia/nemotron-3.5-lightning-30b-a3b",
+        max_tokens=1600,
+        disable_thinking=True,
+        json_mode=True,
+        transport=httpx.MockTransport(_handler),
+    )
+    caplog.set_level("WARNING")
+    await nvidia.complete([{"role": "user", "content": "synthesize"}], [])
+    assert seen_bodies[0]["chat_template_kwargs"] == {"enable_thinking": False}
+    assert seen_bodies[0]["response_format"] == {"type": "json_object"}
+    assert seen_bodies[0]["max_tokens"] == 1600
+    assert "tools" not in seen_bodies[0]
+    assert "tool_choice" not in seen_bodies[0]
+    assert any(r.getMessage() == "llm_output_truncated" for r in caplog.records)
+
+    dummy_tool = [{"type": "function", "function": {"name": "get_tracking_evidence"}}]
+    await nvidia.complete([{"role": "user", "content": "collect"}], dummy_tool)
+    assert seen_bodies[1]["chat_template_kwargs"] == {"enable_thinking": False}
+    assert "response_format" not in seen_bodies[1]
+    assert "max_tokens" not in seen_bodies[1]
+    assert seen_bodies[1]["tools"] == dummy_tool
+
+    # Non-NVIDIA endpoint must NOT receive NVIDIA-specific chat_template_kwargs.
+    gemini = ChatCompletionsClient(
+        provider="gemini",
+        base_url="https://generativelanguage.googleapis.com/v1beta/openai",
+        model="gemini-test",
+        max_tokens=1600,
+        disable_thinking=True,
+        json_mode=True,
+        transport=httpx.MockTransport(_handler),
+    )
+    await gemini.complete([{"role": "user", "content": "synthesize"}], [])
+    assert "chat_template_kwargs" not in seen_bodies[2]
+    assert seen_bodies[2]["response_format"] == {"type": "json_object"}
+    assert seen_bodies[2]["max_tokens"] == 1600
+
+    # Custom provider name pointing to nvidia.com still disables thinking safely.
+    custom_nv = ChatCompletionsClient(
+        provider="openai_compat",
+        base_url="https://integrate.api.nvidia.com/v1",
+        model="nemotron",
+        disable_thinking=True,
+        transport=httpx.MockTransport(_handler),
+    )
+    await custom_nv.complete([{"role": "user", "content": "synthesize"}], [])
+    assert seen_bodies[3]["chat_template_kwargs"] == {"enable_thinking": False}
+
+
+async def test_v2_rejects_empty_alternative_hypotheses_and_allows_empty_causal_chain(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    tool_fa = _make_tool(
+        httpx.Response(200, json=_evidence_payload(caught_up=True)),
+        httpx.Response(
+            200,
+            json=_pipeline_payload(
+                worker_status="healthy",
+                worker_error=None,
+                total_shipments=5,
+                projected_shipments=5,
+            ),
+        ),
+    )
+    tool_404 = _make_tool(
+        httpx.Response(404, json={"detail": "Not found.", "error_code": "NOT_FOUND"})
+    )
+
+    caplog.set_level("WARNING")
+    for tool_case, bad_draft in [
+        (tool_fa, _false_alarm_draft()),
+        (tool_404, _inconclusive_draft()),
+    ]:
+        bad_draft["diagnosis"]["alternative_hypotheses"] = []
+        llm_bad = _ScriptedLLM([_json_reply(bad_draft)])
+        with pytest.raises(
+            InvalidModelOutputError,
+            match=r"invalid_report_schema:diagnosis\.alternative_hypotheses:too_short",
+        ):
+            await TrackingInvestigatorV2(
+                evidence_tool=tool_case, llm_clients=[llm_bad]
+            ).investigate(_make_request())
+
+    schema_logs = [
+        r for r in caplog.records if r.getMessage() == "investigator_v2_report_schema_invalid"
+    ]
+    assert len(schema_logs) == 2
+    assert all(r.rounds_completed == 1 for r in schema_logs)
+    assert schema_logs[0].tool_names == ["get_tracking_evidence", "get_pipeline_health"]
+    assert schema_logs[1].tool_names == ["get_tracking_evidence"]
+
+    # Empty causal_chain is valid when alternative_hypotheses is non-empty.
+    for tool_case, good_draft, expected_cls in [
+        (tool_fa, _false_alarm_draft(), "false_alarm"),
+        (tool_404, _inconclusive_draft(), "inconclusive"),
+    ]:
+        good_draft["diagnosis"]["causal_chain"] = []
+        llm_good = _ScriptedLLM([_json_reply(good_draft)])
+        rep = await TrackingInvestigatorV2(
+            evidence_tool=tool_case, llm_clients=[llm_good]
+        ).investigate(_make_request())
+        assert rep.detection.classification == expected_cls
+        assert rep.diagnosis.causal_chain == []
+        assert len(rep.diagnosis.alternative_hypotheses) == 1

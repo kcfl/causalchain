@@ -142,6 +142,9 @@ class ChatCompletionsClient:
         model: str,
         api_key: str = "",
         timeout_seconds: float = 30.0,
+        max_tokens: int | None = None,
+        disable_thinking: bool = False,
+        json_mode: bool = False,
         transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
         self._provider = provider
@@ -149,7 +152,13 @@ class ChatCompletionsClient:
         self._model = model.strip()
         self._api_key = api_key
         self._timeout = timeout_seconds
+        self._max_tokens = max_tokens
+        self._disable_thinking = disable_thinking
+        self._json_mode = json_mode
         self._transport = transport
+
+    def _supports_nvidia_thinking_toggle(self) -> bool:
+        return self._provider.lower().startswith("nvidia") or "nvidia.com" in self._base_url.lower()
 
     @property
     def provider_name(self) -> str:
@@ -185,6 +194,13 @@ class ChatCompletionsClient:
         if tools:
             body["tools"] = tools
             body["tool_choice"] = "auto"
+        else:
+            if self._json_mode:
+                body["response_format"] = {"type": "json_object"}
+            if self._max_tokens is not None:
+                body["max_tokens"] = self._max_tokens
+        if self._disable_thinking and self._supports_nvidia_thinking_toggle():
+            body["chat_template_kwargs"] = {"enable_thinking": False}
         url = f"{self._base_url}/chat/completions"
         effective_timeout = (
             min(self._timeout, timeout_override) if timeout_override is not None else self._timeout
@@ -221,9 +237,16 @@ class ChatCompletionsClient:
         try:
             payload = response.json()
             choices = payload["choices"]
-            message = choices[0]["message"]
+            choice = choices[0]
+            message = choice["message"]
         except (ValueError, KeyError, IndexError, TypeError):
             raise InvalidModelOutputError("malformed_provider_response") from None
+
+        if isinstance(choice, dict) and choice.get("finish_reason") == "length":
+            logger.warning(
+                "llm_output_truncated",
+                extra={"provider": self._provider, "model": self._model, "finish_reason": "length"},
+            )
 
         if not isinstance(message, dict):
             raise InvalidModelOutputError("malformed_provider_message")

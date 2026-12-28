@@ -90,6 +90,9 @@ def _build_llm_clients(cfg: Settings) -> list[LLMClient]:
         model=cfg.llm_model,
         api_key=cfg.llm_api_key.get_secret_value(),
         timeout_seconds=cfg.llm_timeout_seconds,
+        max_tokens=cfg.llm_max_tokens,
+        disable_thinking=cfg.llm_disable_thinking,
+        json_mode=cfg.llm_json_mode,
     )
     fallback = ChatCompletionsClient(
         provider=cfg.fallback_llm_provider,
@@ -97,6 +100,9 @@ def _build_llm_clients(cfg: Settings) -> list[LLMClient]:
         model=cfg.fallback_llm_model,
         api_key=cfg.fallback_llm_api_key.get_secret_value(),
         timeout_seconds=cfg.llm_timeout_seconds,
+        max_tokens=cfg.llm_max_tokens,
+        disable_thinking=cfg.llm_disable_thinking,
+        json_mode=cfg.llm_json_mode,
     )
     clients: list[LLMClient] = []
     if primary.is_configured:

@@ -57,6 +57,9 @@ class Settings(BaseSettings):
     llm_api_key: SecretStr = SecretStr("")
     llm_model: str = ""
     llm_timeout_seconds: float = Field(default=60.0, gt=0.0, le=65.0)
+    llm_max_tokens: int = Field(default=1600, ge=256, le=8192)
+    llm_disable_thinking: bool = True
+    llm_json_mode: bool = True
     # Bounds the primary attempt when a fallback provider is configured so fallback
     # keeps budget for its tool call and report turn inside total_timeout_seconds.
     primary_timeout_seconds: float = Field(default=20.0, gt=0.0, le=60.0)
