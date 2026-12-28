@@ -3,6 +3,9 @@ import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_STALE_ALERT_SUMMARY } from '../../services/api/investigationReport';
 import { ConsolePage } from './ConsolePage';
+import workerUnreachableFixture from '../../test-fixtures/level2/incident_worker_unreachable.json';
+import falseAlarmFixture from '../../test-fixtures/level2/false_alarm_caught_up.json';
+import notFoundFixture from '../../test-fixtures/level2/insufficient_evidence_not_found.json';
 
 beforeEach(() => {
   Object.defineProperty(document, 'hidden', { configurable: true, value: false });
@@ -135,7 +138,10 @@ describe('ConsolePage', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Refresh status' }));
     await waitFor(() => {
-      expect(fetchMock).toHaveBeenCalledTimes(2);
+      const statusCalls = fetchMock.mock.calls.filter(([input]) =>
+        String(input).includes('/api/v1/system/status'),
+      );
+      expect(statusCalls).toHaveLength(2);
     });
   });
 
@@ -517,6 +523,9 @@ describe('ConsolePage', () => {
     renderConsole();
 
     expect(screen.getByLabelText('Alert wording')).toHaveValue(DEFAULT_STALE_ALERT_SUMMARY);
+    fireEvent.change(screen.getByLabelText('Investigation contract version'), {
+      target: { value: '1' },
+    });
     fireEvent.change(screen.getByLabelText('Investigation Tracking ID'), {
       target: { value: 'CC-EVID-001' },
     });
@@ -581,6 +590,9 @@ describe('ConsolePage', () => {
     );
 
     renderConsole();
+    fireEvent.change(screen.getByLabelText('Investigation contract version'), {
+      target: { value: '1' },
+    });
     fireEvent.change(screen.getByLabelText('Investigation Tracking ID'), {
       target: { value: 'CC-NOLLM-01' },
     });
@@ -759,6 +771,9 @@ describe('ConsolePage', () => {
     );
 
     renderConsole();
+    fireEvent.change(screen.getByLabelText('Investigation contract version'), {
+      target: { value: '1' },
+    });
     fireEvent.change(screen.getByLabelText('Investigation Tracking ID'), {
       target: { value: 'CC-CITE-001' },
     });
@@ -819,6 +834,9 @@ describe('ConsolePage', () => {
     );
 
     renderConsole();
+    fireEvent.change(screen.getByLabelText('Investigation contract version'), {
+      target: { value: '1' },
+    });
     fireEvent.change(screen.getByLabelText('Investigation Tracking ID'), {
       target: { value: 'CC-TIME-01' },
     });
@@ -981,6 +999,9 @@ describe('ConsolePage', () => {
     });
 
     renderConsole();
+    fireEvent.change(screen.getByLabelText('Investigation contract version'), {
+      target: { value: '1' },
+    });
     const idInput = screen.getByLabelText('Investigation Tracking ID');
     fireEvent.change(idInput, { target: { value: 'CC-SHIP-A' } });
     fireEvent.click(screen.getByRole('button', { name: 'Investigate shipment' }));
@@ -1178,6 +1199,9 @@ describe('ConsolePage', () => {
     vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
 
     renderConsole();
+    fireEvent.change(screen.getByLabelText('Investigation contract version'), {
+      target: { value: '1' },
+    });
     fireEvent.change(screen.getByLabelText('Investigation Tracking ID'), {
       target: { value: 'CC-FB-001' },
     });
@@ -1232,5 +1256,189 @@ describe('ConsolePage', () => {
         `\`${call.tool_name}\` args=\`${JSON.stringify(call.arguments)}\` → \`${call.evidence_ref}\` (\`${call.status}\`) — \`${call.duration_ms} ms\``,
       );
     }
+  });
+
+  it('renders Level 2 diagnosis, proposed recommendation, local-only approval gate with comment validation, and JSON export without mutating controls', async () => {
+    window.localStorage.clear();
+    const v2Report = workerUnreachableFixture;
+
+    const fetchMock = vi.fn().mockImplementation((input: string | URL) => {
+      const url = String(input);
+      if (url.includes('/api/v2/investigations')) {
+        return Promise.resolve(
+          new Response(JSON.stringify(v2Report), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+        );
+      }
+      return Promise.resolve(
+        new Response(JSON.stringify(makeSystemStatusBody()), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      );
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const exportedJson: string[] = [];
+    const OriginalBlob = globalThis.Blob;
+    vi.stubGlobal(
+      'Blob',
+      class CapturingBlob extends OriginalBlob {
+        constructor(parts?: BlobPart[], options?: BlobPropertyBag) {
+          super(parts, options);
+          if (parts && options?.type?.includes('application/json')) {
+            exportedJson.push(parts.map(String).join(''));
+          }
+        }
+      },
+    );
+    Object.defineProperty(URL, 'createObjectURL', {
+      configurable: true,
+      value: vi.fn().mockReturnValue('blob:mock-l2'),
+    });
+    Object.defineProperty(URL, 'revokeObjectURL', { configurable: true, value: vi.fn() });
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+
+    renderConsole();
+    fireEvent.change(screen.getByLabelText('Investigation Tracking ID'), {
+      target: { value: 'CC-L2-FIXTURE-01' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Investigate shipment' }));
+
+    await waitFor(() => {
+      expect(
+        screen.getByText(workerUnreachableFixture.diagnosis.root_cause),
+      ).toBeInTheDocument();
+    });
+    expect(document.querySelector('[data-diagnosis-basis="observed_probe_failure"]')).toBeInTheDocument();
+    expect(
+      document.querySelector('[data-causal-citation-raw="ev-2:data.worker_probe.status"]'),
+    ).toHaveTextContent('ev-2:data.worker_probe.status = "unavailable"');
+
+    // No mutating remediation controls exist anywhere
+    expect(screen.queryByRole('button', { name: /execute fix|apply changes|restart worker/i })).toBeNull();
+    expect(screen.getByText('Local-only · Not persisted to server')).toBeInTheDocument();
+    expect(document.querySelector('[data-token-prompt="true"]')).toHaveTextContent('1620');
+    expect(document.querySelector('[data-token-total="true"]')).toHaveTextContent('2260');
+    expect(document.querySelector('[data-evidence-record="ev-2"]')).toBeInTheDocument();
+
+    // Reject requires a comment before confirming
+    fireEvent.click(screen.getByRole('radio', { name: /Reject recommendation/i }));
+    fireEvent.click(screen.getByRole('button', { name: 'Record review decision…' }));
+    expect(screen.getByRole('alert')).toHaveTextContent(/Add a reviewer comment/i);
+
+    fireEvent.change(screen.getByLabelText(/Reviewer comments/i), {
+      target: { value: 'Wait for worker liveness logs.' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Record review decision…' }));
+    expect(document.querySelector('[data-review-confirm="true"]')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm decision' }));
+
+    expect(document.querySelector('[data-review-status="rejected"]')).toHaveTextContent(
+      'Rejected recommendation',
+    );
+
+    const callsBeforeExport = fetchMock.mock.calls.filter(([u]) =>
+      String(u).includes('/api/v2/investigations'),
+    ).length;
+    fireEvent.click(screen.getByRole('button', { name: 'Export JSON' }));
+    const callsAfterExport = fetchMock.mock.calls.filter(([u]) =>
+      String(u).includes('/api/v2/investigations'),
+    ).length;
+    expect(callsAfterExport).toBe(callsBeforeExport);
+
+    const parsedExport = JSON.parse(exportedJson[0]!) as {
+      diagnosis_basis: string | null;
+      review_decision: { decision: string; comment: string; persistence: string };
+      usage: {
+        prompt_tokens: number | null;
+        completion_tokens: number | null;
+        total_tokens: number | null;
+        tokens_reported: boolean;
+      };
+      approval_package: { status: string; execution_allowed: boolean };
+      safety: { approval_records_human_decision_only: boolean };
+    };
+    expect(parsedExport.diagnosis_basis).toBe('observed_probe_failure');
+    expect(parsedExport.review_decision).toMatchObject({
+      decision: 'rejected',
+      comment: 'Wait for worker liveness logs.',
+      persistence: 'local_only',
+    });
+    expect(parsedExport.usage).toEqual({
+      prompt_tokens: 1620,
+      completion_tokens: 640,
+      total_tokens: 2260,
+      tokens_reported: true,
+    });
+    expect(parsedExport.approval_package).toMatchObject({
+      status: 'pending_review',
+      execution_allowed: false,
+    });
+    expect(parsedExport.safety.approval_records_human_decision_only).toBe(true);
+  });
+
+  it('displays withheld recommendation on false_alarm and inconclusive not_found v2 reports', async () => {
+    let calls = 0;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((input: string | URL) => {
+        const url = String(input);
+        if (url.includes('/api/v2/investigations')) {
+          calls += 1;
+          return Promise.resolve(
+            new Response(
+              JSON.stringify(calls === 1 ? falseAlarmFixture : notFoundFixture),
+              {
+                status: 200,
+                headers: { 'Content-Type': 'application/json' },
+              },
+            ),
+          );
+        }
+        return Promise.resolve(
+          new Response(JSON.stringify(makeSystemStatusBody()), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+        );
+      }),
+    );
+
+    renderConsole();
+    fireEvent.change(screen.getByLabelText('Investigation Tracking ID'), {
+      target: { value: 'CC-L2-FIXTURE-03' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Investigate shipment' }));
+
+    await waitFor(() => {
+      expect(document.querySelector('[data-recommendation-state="withheld"]')).toBeInTheDocument();
+    });
+    expect(document.querySelector('[data-classification-badge="false_alarm"]')).toHaveTextContent(
+      'False alarm',
+    );
+    expect(
+      screen.getByText('No remediation proposed: tracking projection is caught up (false alarm).'),
+    ).toBeInTheDocument();
+    expect(screen.getByText('None confirmed from the collected evidence.')).toBeInTheDocument();
+    expect(document.querySelector('[data-withheld-approval-lock="true"]')).toBeInTheDocument();
+    expect(screen.getByRole('radio', { name: /Approve recommendation/i })).toBeDisabled();
+
+    fireEvent.change(screen.getByLabelText('Investigation Tracking ID'), {
+      target: { value: 'CC-L2-UNKNOWN-04' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Investigate shipment' }));
+
+    await waitFor(() => {
+      expect(document.querySelector('[data-classification-badge="inconclusive"]')).toHaveTextContent(
+        'Inconclusive',
+      );
+    });
+    expect(document.querySelector('[data-token-total="true"]')).toHaveTextContent('Unavailable');
+    expect(
+      screen.getByText('Remediation withheld because the shipment was not found.'),
+    ).toBeInTheDocument();
   });
 });

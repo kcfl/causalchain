@@ -1,0 +1,152 @@
+{
+  "schema_version": "2",
+  "investigation_id": "10000000-0000-4000-8000-000000000004",
+  "generated_at": "2026-12-28T10:20:04.200000Z",
+  "mode": "model_backed",
+  "tracking_id": "CC-L2-UNKNOWN-04",
+  "alert": {
+    "alert_id": "alert-insufficient_evidence_not_found",
+    "alert_type": "STALE_TRACKING",
+    "summary": "Tracking status has not progressed as expected for this shipment.",
+    "source": "operator-console",
+    "triggered_at": "2026-12-28T10:20:00Z",
+    "last_seen_sequence": null,
+    "expected_max_age_seconds": null
+  },
+  "detection": {
+    "classification": "inconclusive",
+    "failure_domain": "unknown",
+    "severity": "none",
+    "justification": "Evidence API returned HTTP 404 NOT_FOUND; shipment cannot be verified.",
+    "evidence_refs": [
+      "ev-1"
+    ]
+  },
+  "diagnosis": {
+    "diagnosis_basis": "inconclusive",
+    "root_cause": null,
+    "confidence": "none",
+    "confidence_justification": "No accepted, outbox, or projection evidence exists.",
+    "causal_chain": [],
+    "evidence_refs": [
+      "ev-1"
+    ],
+    "alternative_hypotheses": [
+      {
+        "id": "alt-1",
+        "explanation": "Tracking ID may be mistyped, uningested, or in another environment.",
+        "why_not_proven": "HTTP 404 only shows no matching shipment exists here.",
+        "evidence_refs": [
+          "ev-1"
+        ],
+        "required_evidence": "Source order record or scanner ingestion logs."
+      }
+    ],
+    "missing_evidence": [
+      "Authoritative shipment record and scanner ingestion logs."
+    ]
+  },
+  "timeline": [
+    {
+      "timestamp": "2026-12-28T10:20:00.500000Z",
+      "component": "tracking_evidence_api",
+      "event": "get_tracking_evidence returned status=not_found (error_code=NOT_FOUND).",
+      "evidence_refs": [
+        "ev-1"
+      ],
+      "field_paths": [
+        "ev-1:status",
+        "ev-1:error_code"
+      ]
+    }
+  ],
+  "findings": [
+    {
+      "id": "f-1",
+      "statement": "Tracking evidence API reported status=not_found (error_code=NOT_FOUND); sequence comparison is unavailable.",
+      "certainty": "uncertain",
+      "evidence_refs": [
+        "ev-1"
+      ],
+      "field_paths": [
+        "ev-1:status",
+        "ev-1:error_code",
+        "ev-1:http_status"
+      ]
+    }
+  ],
+  "recommendation_status": "withheld",
+  "withheld_reason": "Remediation withheld because the shipment was not found.",
+  "recommendation": null,
+  "approval_package": {
+    "package_id": "20000000-0000-4000-8000-000000000004",
+    "investigation_id": "10000000-0000-4000-8000-000000000004",
+    "generated_at": "2026-12-28T10:20:04.200000Z",
+    "status": "withheld",
+    "human_approval_required": true,
+    "execution_allowed": false,
+    "withheld_reason": "Remediation withheld because the shipment was not found."
+  },
+  "evidence": [
+    {
+      "ref_id": "ev-1",
+      "source": "tracking_evidence_api",
+      "tool_name": "get_tracking_evidence",
+      "target": "/api/v1/tracking/CC-L2-UNKNOWN-04/evidence",
+      "status": "not_found",
+      "http_status": 404,
+      "observed_at": "2026-12-28T10:20:00.500000Z",
+      "collected_at": "2026-12-28T10:20:00.500000Z",
+      "error_code": "NOT_FOUND",
+      "error_detail": "Shipment not found.",
+      "data": null
+    }
+  ],
+  "uncertainty_notes": [
+    "No shipment record was found; root cause cannot be confirmed.",
+    "Independent pipeline health evidence (get_pipeline_health) was not collected; worker and publisher runtime states remain unverified."
+  ],
+  "usage": {
+    "provider": "nvidia_nemotron",
+    "model": "nvidia/nemotron-3.5-lightning-30b-a3b",
+    "attempts": [
+      {
+        "provider": "nvidia_nemotron",
+        "model": "nvidia/nemotron-3.5-lightning-30b-a3b",
+        "status": "accepted",
+        "error_code": null,
+        "duration_ms": 13800.0,
+        "prompt_tokens": null,
+        "completion_tokens": null,
+        "total_tokens": null
+      }
+    ],
+    "tool_calls": [
+      {
+        "tool_name": "get_tracking_evidence",
+        "arguments": {
+          "tracking_id": "CC-L2-UNKNOWN-04"
+        },
+        "evidence_ref": "ev-1",
+        "status": "not_found",
+        "duration_ms": 9.8
+      }
+    ],
+    "prompt_tokens": null,
+    "completion_tokens": null,
+    "total_tokens": null,
+    "tokens_reported": false,
+    "total_deadline_seconds": 60.0,
+    "elapsed_ms": 13812.4
+  },
+  "safety": {
+    "read_only_tools_only": true,
+    "database_credentials_exposed_to_model": false,
+    "automatic_remediation_performed": false,
+    "untrusted_evidence_isolated": true,
+    "allowed_tools": [
+      "get_tracking_evidence",
+      "get_pipeline_health"
+    ]
+  }
+}

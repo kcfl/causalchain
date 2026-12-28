@@ -6,8 +6,13 @@ import {
   parseInvestigationReport,
   resolveFieldCitation,
   runInvestigation,
+  runInvestigationV2,
   type InvestigationReport,
 } from './investigationReport';
+import workerUnreachableFixture from '../../test-fixtures/level2/incident_worker_unreachable.json';
+import publicationBacklogFixture from '../../test-fixtures/level2/incident_publication_backlog.json';
+import falseAlarmFixture from '../../test-fixtures/level2/false_alarm_caught_up.json';
+import notFoundFixture from '../../test-fixtures/level2/insufficient_evidence_not_found.json';
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -151,9 +156,11 @@ describe('parseInvestigationReport', () => {
   it('accepts a valid report and preserves null Redis metrics inside evidence data', () => {
     const valid = makeReportFixture();
     const parsed = parseInvestigationReport(valid);
-    expect(parsed).not.toBeNull();
-    expect(parsed?.outcome).toBe('published_projection_trailing');
-    expect(parsed?.safety.read_only_tools_only).toBe(true);
+    expect(parsed?.schema_version).toBe('1');
+    if (parsed?.schema_version === '1') {
+      expect(parsed.outcome).toBe('published_projection_trailing');
+      expect(parsed.safety.read_only_tools_only).toBe(true);
+    }
 
     const redisMissing = makeReportFixture();
     if (redisMissing.evidence[0]?.data) {
@@ -426,12 +433,13 @@ describe('runInvestigation', () => {
     reportWithAttempts.next_check.evidence_refs = ['ev-2'];
 
     const parsed = parseInvestigationReport(reportWithAttempts);
-    expect(parsed).not.toBeNull();
-    expect(parsed?.model.attempts).toHaveLength(2);
-    expect(parsed?.model.attempts?.[0]?.error_code).toBe('http_429');
-    expect(parsed?.model.total_deadline_seconds).toBe(60);
+    expect(parsed?.schema_version).toBe('1');
+    if (parsed?.schema_version !== '1') return;
+    expect(parsed.model.attempts).toHaveLength(2);
+    expect(parsed.model.attempts?.[0]?.error_code).toBe('http_429');
+    expect(parsed.model.total_deadline_seconds).toBe(60);
 
-    const recs = parsed!.evidence;
+    const recs = parsed.evidence;
     expect(resolveFieldCitation('ev-1:status', ['ev-1', 'ev-2'], recs)).toMatchObject({
       found: true,
       refId: 'ev-1',
@@ -496,5 +504,129 @@ describe('runInvestigation', () => {
     const wrongTrackingEvidence = structuredClone(reportWithAttempts);
     wrongTrackingEvidence.evidence[1]!.data!.tracking_id = 'CC-OTHER-999';
     expect(parseInvestigationReport(wrongTrackingEvidence)).toBeNull();
+  });
+
+  it('parses all four published Level 2 fixtures and enforces v2 safety, approval, and citation invariants', async () => {
+    for (const fixture of [
+      workerUnreachableFixture,
+      publicationBacklogFixture,
+      falseAlarmFixture,
+      notFoundFixture,
+    ]) {
+      const parsed = parseInvestigationReport(fixture);
+      expect(parsed?.schema_version).toBe('2');
+      if (parsed?.schema_version === '2') {
+        expect(parsed.safety.untrusted_evidence_isolated).toBe(true);
+        expect(parsed.approval_package.human_approval_required).toBe(true);
+        expect(parsed.approval_package.execution_allowed).toBe(false);
+      }
+    }
+
+    // Verify array-index citation resolution and diagnosis_basis validation
+    const workerParsed = parseInvestigationReport(workerUnreachableFixture);
+    expect(workerParsed?.schema_version).toBe('2');
+    if (workerParsed?.schema_version === '2') {
+      expect(workerParsed.diagnosis.diagnosis_basis).toBe('observed_probe_failure');
+      expect(workerParsed.usage.tokens_reported).toBe(true);
+      expect(workerParsed.usage.prompt_tokens).toBe(1620);
+      expect(
+        resolveFieldCitation(
+          'ev-2:data.redis_consumer_group.consumer_details.0.idle_ms',
+          ['ev-2'],
+          workerParsed.evidence,
+        ),
+      ).toMatchObject({ found: true, value: 299000 });
+    }
+    const legacyV2NoBasis = structuredClone(workerUnreachableFixture) as Record<string, unknown>;
+    delete (legacyV2NoBasis.diagnosis as Record<string, unknown>).diagnosis_basis;
+    const parsedLegacyV2 = parseInvestigationReport(legacyV2NoBasis);
+    expect(parsedLegacyV2?.schema_version).toBe('2');
+    if (parsedLegacyV2?.schema_version === '2') {
+      expect(parsedLegacyV2.diagnosis.diagnosis_basis).toBeUndefined();
+    }
+    const badBasis = structuredClone(workerUnreachableFixture);
+    (badBasis.diagnosis as { diagnosis_basis: string }).diagnosis_basis = 'guessed_cause';
+    expect(parseInvestigationReport(badBasis)).toBeNull();
+
+    // Verify null token counts are preserved (not coerced to 0) when tokens_reported is false
+    const backlogParsed = parseInvestigationReport(publicationBacklogFixture);
+    expect(backlogParsed?.schema_version).toBe('2');
+    if (backlogParsed?.schema_version === '2') {
+      expect(backlogParsed.usage.tokens_reported).toBe(false);
+      expect(backlogParsed.usage.prompt_tokens).toBeNull();
+      expect(backlogParsed.usage.completion_tokens).toBeNull();
+      expect(backlogParsed.usage.total_tokens).toBeNull();
+    }
+
+    // Reject inconsistent aggregate token totals / tokens_reported flag
+    const badTokenSum = structuredClone(workerUnreachableFixture);
+    badTokenSum.usage.total_tokens = 99999;
+    expect(parseInvestigationReport(badTokenSum)).toBeNull();
+
+    const badTokensFlag = structuredClone(publicationBacklogFixture);
+    badTokensFlag.usage.tokens_reported = true;
+    expect(parseInvestigationReport(badTokensFlag)).toBeNull();
+
+    // Accept partial aggregate when one attempt reports tokens and another omits them
+    const partialTokens = structuredClone(workerUnreachableFixture);
+    partialTokens.usage.attempts = [
+      {
+        provider: 'gemini',
+        model: 'gemini-3.8-flash',
+        status: 'failed',
+        error_code: 'http_429',
+        duration_ms: 40,
+        prompt_tokens: null,
+        completion_tokens: null,
+        total_tokens: null,
+      },
+      partialTokens.usage.attempts[0]!,
+    ] as typeof partialTokens.usage.attempts;
+    (partialTokens.usage as Record<string, unknown>).prompt_tokens = null;
+    (partialTokens.usage as Record<string, unknown>).completion_tokens = null;
+    (partialTokens.usage as Record<string, unknown>).total_tokens = null;
+    partialTokens.usage.tokens_reported = false;
+    const parsedPartial = parseInvestigationReport(partialTokens);
+    expect(parsedPartial?.schema_version).toBe('2');
+    if (parsedPartial?.schema_version === '2') {
+      expect(parsedPartial.usage.tokens_reported).toBe(false);
+      expect(parsedPartial.usage.total_tokens).toBeNull();
+      expect(parsedPartial.usage.attempts[1]?.total_tokens).toBe(2260);
+    }
+
+    // Reject execution_allowed: true
+    const badExec = structuredClone(workerUnreachableFixture);
+    (badExec.approval_package as { execution_allowed: boolean }).execution_allowed = true;
+    expect(parseInvestigationReport(badExec)).toBeNull();
+
+    // Reject untrusted_evidence_isolated: false
+    const badIsolation = structuredClone(workerUnreachableFixture);
+    (badIsolation.safety as { untrusted_evidence_isolated: boolean }).untrusted_evidence_isolated =
+      false;
+    expect(parseInvestigationReport(badIsolation)).toBeNull();
+
+    // Reject read_only: false validation check
+    const badCheck = structuredClone(workerUnreachableFixture);
+    (badCheck.recommendation!.validation_checks[0] as { read_only: boolean }).read_only = false;
+    expect(parseInvestigationReport(badCheck)).toBeNull();
+
+    // Reject mismatched approval_package.status vs recommendation_status
+    const badApprovalStatus = structuredClone(falseAlarmFixture);
+    badApprovalStatus.approval_package.status = 'pending_review';
+    expect(parseInvestigationReport(badApprovalStatus)).toBeNull();
+
+    // Verify runInvestigationV2 targets POST /api/v2/investigations
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify(workerUnreachableFixture), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    const v2Result = await runInvestigationV2('CC-L2-FIXTURE-01');
+    expect(v2Result.ok).toBe(true);
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe('/api/v2/investigations');
+    expect(init.method).toBe('POST');
   });
 });

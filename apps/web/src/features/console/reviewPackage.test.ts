@@ -1,13 +1,18 @@
 import { describe, expect, it } from 'vitest';
 import {
   DEFAULT_STALE_ALERT_SUMMARY,
+  parseInvestigationReport,
   type InvestigationReport,
 } from '../../services/api/investigationReport';
 import {
   NO_REMEDIATION_PROPOSAL_NOTE,
+  buildApprovalPackageJson,
   buildReviewPackage,
   formatReviewPackageMarkdown,
 } from './reviewPackage';
+import workerUnreachableFixture from '../../test-fixtures/level2/incident_worker_unreachable.json';
+import publicationBacklogFixture from '../../test-fixtures/level2/incident_publication_backlog.json';
+import falseAlarmFixture from '../../test-fixtures/level2/false_alarm_caught_up.json';
 
 function makeReport(overrides?: Partial<InvestigationReport>): InvestigationReport {
   return {
@@ -311,5 +316,89 @@ describe('reviewPackage', () => {
     expect(md).not.toContain('**Total deadline:**');
     expect(md).not.toContain('**Elapsed time:**');
     expect(md).not.toContain('**Provider attempts:**');
+    expect(md).toContain('- **Token usage:** Unavailable');
+  });
+
+  it('builds Level 2 JSON and Markdown exports with local_only review decision and honest token usage', () => {
+    const v2Report = parseInvestigationReport(workerUnreachableFixture);
+    expect(v2Report?.schema_version).toBe('2');
+    if (!v2Report || v2Report.schema_version !== '2') return;
+
+    const decision = {
+      decision: 'revision_requested' as const,
+      comment: 'Need worker logs first.',
+      decidedAt: '2026-12-28T10:15:00Z',
+      persistence: 'local_only' as const,
+      trackingId: v2Report.tracking_id,
+      investigationId: v2Report.investigation_id,
+    };
+
+    const pkg = buildReviewPackage(v2Report, decision);
+    const md = formatReviewPackageMarkdown(pkg);
+    expect(md).toContain('## Human Review Decision (Local-Only)');
+    expect(md).toContain('Revision requested (`revision_requested`)');
+    expect(md).toContain('Need worker logs first.');
+    expect(md).toContain('prompt=`1620`, completion=`640`, total=`2260`');
+    expect(md).toContain('- **Diagnosis basis:** `observed_probe_failure`');
+    expect(md).toContain('execution_allowed=`false`');
+    expect(md).toContain('GET /api/v1/pipeline/health');
+    expect(md).toContain('Untrusted evidence isolated: `true`');
+
+    const json = buildApprovalPackageJson(pkg, v2Report, {
+      exportedAt: '2026-12-28T10:16:00Z',
+    });
+    expect(json.export_format).toBe('causalchain.approval_package.v1');
+    expect(json.diagnosis_basis).toBe('observed_probe_failure');
+    expect(json.review_decision).toEqual(decision);
+    expect(json.usage).toEqual({
+      prompt_tokens: 1620,
+      completion_tokens: 640,
+      total_tokens: 2260,
+      tokens_reported: true,
+    });
+    expect(json.approval_package?.status).toBe('pending_review');
+    expect(json.safety.approval_records_human_decision_only).toBe(true);
+    expect(json.safety.automatic_remediation_performed).toBe(false);
+
+    // Reject attaching another shipment's decision
+    expect(() =>
+      buildReviewPackage(v2Report, { ...decision, trackingId: 'CC-SHIP-B' }),
+    ).toThrow(/Refusing to attach review decision/);
+
+    // Refuse approving a withheld recommendation in reviewPackage builder and JSON export
+    const withheldReport = parseInvestigationReport(falseAlarmFixture);
+    expect(withheldReport?.schema_version).toBe('2');
+    if (!withheldReport || withheldReport.schema_version !== '2') return;
+    expect(() =>
+      buildReviewPackage(withheldReport, {
+        ...decision,
+        decision: 'approved',
+        trackingId: withheldReport.tracking_id,
+        investigationId: withheldReport.investigation_id,
+      }),
+    ).toThrow(/withheld or missing recommendations cannot be approved/i);
+
+    const withheldPkg = buildReviewPackage(withheldReport);
+    expect(() =>
+      buildApprovalPackageJson(
+        { ...withheldPkg, reviewDecision: { ...withheldPkg.reviewDecision, decision: 'approved' } },
+        withheldReport,
+      ),
+    ).toThrow(/withheld or missing recommendation/i);
+
+    // Verify tokens_reported: false exports Unavailable and preserves nulls + per-attempt counts
+    const backlogReport = parseInvestigationReport(publicationBacklogFixture);
+    expect(backlogReport?.schema_version).toBe('2');
+    if (!backlogReport || backlogReport.schema_version !== '2') return;
+    const backlogPkg = buildReviewPackage(backlogReport);
+    const backlogMd = formatReviewPackageMarkdown(backlogPkg);
+    expect(backlogMd).toContain('- **Token usage:** Unavailable');
+    const backlogJson = buildApprovalPackageJson(backlogPkg, backlogReport);
+    expect(backlogJson.usage).toEqual({
+      prompt_tokens: null,
+      completion_tokens: null,
+      total_tokens: null,
+      tokens_reported: false,
+    });
   });
 });

@@ -45,6 +45,7 @@
 .modeTag {
   display: inline-flex;
   align-items: center;
+  gap: 4px;
   padding: 3px 10px;
   border: 1px solid var(--console-border-strong);
   border-radius: var(--radius-pill);
@@ -95,12 +96,32 @@
 .main {
   flex: 1;
   width: 100%;
-  max-width: 1200px;
+  max-width: 1440px;
   margin: 0 auto;
   padding: clamp(20px, 2.8vw, 32px) clamp(16px, 3vw, 32px) 36px;
   display: flex;
   flex-direction: column;
   gap: 20px;
+}
+
+.consoleWorkspace {
+  display: grid;
+  grid-template-columns: 248px minmax(0, 1fr);
+  gap: 20px;
+  align-items: start;
+}
+
+.consoleWorkspaceMain {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  min-width: 0;
+}
+
+@media (max-width: 1080px) {
+  .consoleWorkspace {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 .header {
@@ -1107,4 +1128,403 @@
 .toolCallItem {
   display: flex;
   min-width: 0;
+}
+
+/* Level 2 operator journey & human review workspace */
+.journeyRail {
+  border: 1px solid var(--console-border);
+  border-radius: var(--radius-md);
+  background: var(--console-surface);
+  overflow: hidden;
+}
+
+.journeyList {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+}
+
+.journeyStep {
+  min-width: 0;
+}
+
+.journeyStep + .journeyStep {
+  border-left: 1px solid var(--console-border);
+}
+
+.journeyButton,
+.journeyStatic {
+  width: 100%;
+  height: 100%;
+  padding: 10px 14px;
+  border: 0;
+  background: transparent;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  text-align: left;
+}
+
+.journeyButton {
+  cursor: pointer;
+  transition: background-color var(--duration-fast) var(--ease-snappy);
+}
+
+.journeyButton:hover {
+  background: var(--console-elevated);
+}
+
+.journeyButton:focus-visible {
+  outline: 2px solid var(--status-healthy);
+  outline-offset: -2px;
+}
+
+.journeyLabel {
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: var(--console-ink);
+  white-space: nowrap;
+}
+
+.journeyDetail {
+  font-size: 0.75rem;
+  color: var(--console-ink-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+
+.journeyStep[data-journey-state='done'] .journeyDetail {
+  color: var(--status-healthy);
+}
+
+.journeyStep[data-journey-state='active'] .journeyDetail,
+.journeyStep[data-journey-state='attention'] .journeyDetail {
+  color: var(--status-warning);
+}
+
+.summaryHint {
+  font-size: 0.75rem;
+  line-height: 1.35;
+  color: var(--console-ink-muted);
+  overflow-wrap: anywhere;
+}
+
+.timelineList {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.timelineItem {
+  padding: 10px 12px;
+  border: 1px solid var(--console-border);
+  border-radius: var(--radius-sm);
+  background: var(--console-bg);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.timelineItem[data-timeline-kind='hypothesis'] {
+  border-style: dashed;
+  border-color: rgba(240, 180, 73, 0.45);
+  background: rgba(240, 180, 73, 0.04);
+}
+
+.timelineMeta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+}
+
+.kindObserved,
+.kindHypothesis {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+  font-size: 0.72rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.kindObserved {
+  color: var(--status-healthy);
+  border: 1px solid rgba(92, 200, 255, 0.45);
+  background: rgba(92, 200, 255, 0.09);
+}
+
+.kindHypothesis {
+  color: var(--status-warning);
+  border: 1px solid rgba(240, 180, 73, 0.45);
+  background: rgba(240, 180, 73, 0.09);
+}
+
+.timelineComponent {
+  font-size: 0.75rem;
+  color: var(--console-ink);
+  font-weight: 600;
+}
+
+.diagnosisLead {
+  margin-bottom: 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--console-border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--console-bg);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.causalChainList {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.causalChainItem {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--console-border);
+  border-radius: var(--radius-sm);
+  background: var(--console-surface);
+}
+
+.recGrid {
+  margin-top: 12px;
+  margin-bottom: 10px;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.recBlock {
+  padding: 12px 14px;
+  border: 1px solid var(--console-border);
+  border-radius: var(--radius-sm);
+  background: var(--console-bg);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.subHeading {
+  margin: 4px 0 0;
+  font-size: 0.78125rem;
+  font-weight: 600;
+  color: var(--console-ink);
+}
+
+.reviewGateCard {
+  padding: 18px 20px;
+  border: 1px solid var(--console-border-strong);
+  border-radius: var(--radius-md);
+  background: var(--console-surface);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  scroll-margin-top: 84px;
+}
+
+.reviewGateCard:focus-visible,
+#stage-alert:focus-visible,
+#stage-timeline:focus-visible,
+#stage-diagnosis:focus-visible,
+#stage-recommendation:focus-visible,
+#stage-trace:focus-visible {
+  outline: 2px solid var(--status-healthy);
+  outline-offset: 2px;
+}
+
+#stage-alert,
+#stage-timeline,
+#stage-diagnosis,
+#stage-recommendation,
+#stage-trace {
+  scroll-margin-top: 84px;
+}
+
+.boundaryBanner {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid rgba(92, 200, 255, 0.38);
+  background: rgba(92, 200, 255, 0.06);
+  font-size: 0.8125rem;
+  line-height: 1.48;
+  color: var(--console-ink-secondary);
+}
+
+.reviewFieldset {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+.reviewFieldset:disabled {
+  opacity: 0.6;
+}
+
+.decisionGrid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.decisionOption {
+  padding: 10px 12px;
+  border: 1px solid var(--console-border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--console-bg);
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  cursor: pointer;
+  transition: border-color var(--duration-fast) var(--ease-snappy),
+    background-color var(--duration-fast) var(--ease-snappy);
+}
+
+.decisionOption:hover {
+  border-color: var(--status-healthy);
+}
+
+.decisionOptionSelected {
+  border-color: var(--status-healthy);
+  background: rgba(92, 200, 255, 0.08);
+}
+
+.decisionOptionDisabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.decisionOptionDisabled:hover {
+  border-color: var(--console-border-strong);
+}
+
+.decisionOption input[type='radio'] {
+  margin-top: 3px;
+  accent-color: var(--status-healthy);
+}
+
+.decisionOptionText {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 0.8125rem;
+  line-height: 1.38;
+  color: var(--console-ink-secondary);
+}
+
+.decisionOptionText strong {
+  color: var(--console-ink);
+  font-weight: 600;
+}
+
+.reviewTextarea {
+  width: 100%;
+  min-height: 82px;
+  padding: 10px 12px;
+  border: 1px solid var(--console-border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--console-bg);
+  color: var(--console-ink);
+  font-size: 0.875rem;
+  line-height: 1.45;
+  resize: vertical;
+}
+
+.reviewTextarea:focus-visible {
+  outline: 2px solid var(--status-healthy);
+  outline-offset: 2px;
+  border-color: var(--status-healthy);
+}
+
+.confirmBox {
+  padding: 14px 16px;
+  border: 1px solid rgba(240, 180, 73, 0.55);
+  border-radius: var(--radius-sm);
+  background: rgba(240, 180, 73, 0.07);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+@media (max-width: 900px) {
+  .journeyList {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .journeyStep:nth-child(3),
+  .journeyStep:nth-child(5) {
+    border-left: 0;
+  }
+
+  .journeyStep:nth-child(n + 3) {
+    border-top: 1px solid var(--console-border);
+  }
+
+  .recGrid,
+  .decisionGrid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.inlineSelectLabel {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.8125rem;
+  font-weight: 500;
+  color: var(--console-ink-secondary);
+  white-space: nowrap;
+}
+
+.compactSelect {
+  padding: 7px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--console-border-strong);
+  background: var(--console-bg);
+  color: var(--console-ink);
+  font-size: 0.8125rem;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.compactSelect:focus-visible {
+  outline: 2px solid var(--status-healthy);
+  outline-offset: 2px;
+  border-color: var(--status-healthy);
+}
+
+@media (max-width: 520px) {
+  .journeyList {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .journeyStep + .journeyStep {
+    border-left: 0;
+    border-top: 1px solid var(--console-border);
+  }
 }

@@ -5,10 +5,13 @@ import {
   useSystemStatusPolling,
   type ConsoleStatusKind,
 } from '../../hooks/useSystemStatusPolling';
+import { usePipelineHealthPolling } from '../../hooks/usePipelineHealthPolling';
 import { formatLatencyMs, formatUptime, formatUtcTimestamp } from '../../lib/format';
 import type { DependencyCheck } from '../../services/api/systemStatus';
 import styles from './ConsolePage.module.css';
 import { InvestigationReportSection } from './InvestigationReportSection';
+import { PipelineBoard } from './PipelineBoard';
+import { RecentShipmentsRail } from './RecentShipmentsRail';
 import { ShipmentEvidenceSection } from './ShipmentEvidenceSection';
 
 function StatusBadgeLabel({ kind }: { kind: ConsoleStatusKind }) {
@@ -85,6 +88,7 @@ export function ConsolePage() {
     nextRetryDelayMs,
     refreshNow,
   } = useSystemStatusPolling();
+  const pipeline = usePipelineHealthPolling();
 
   useEffect(() => {
     document.title = 'Live Console — CausalChain';
@@ -104,6 +108,7 @@ export function ConsolePage() {
     : [];
 
   const isStale = kind === 'stale';
+  const redisHealthy = data && !isStale ? data.dependencies.redis.status === 'healthy' : null;
 
   return (
     <div className={styles.page}>
@@ -130,7 +135,10 @@ export function ConsolePage() {
           <button
             type="button"
             className={styles.refreshButton}
-            onClick={refreshNow}
+            onClick={() => {
+              refreshNow();
+              pipeline.refreshNow();
+            }}
             disabled={isFetching}
           >
             {isFetching ? 'Checking…' : 'Refresh status'}
@@ -342,9 +350,24 @@ export function ConsolePage() {
           </div>
         </section>
 
-        <ShipmentEvidenceSection />
+        <PipelineBoard
+          systemKind={kind}
+          redisHealthy={redisHealthy}
+          pipelineKind={pipeline.kind}
+          health={pipeline.data}
+          pipelineError={pipeline.lastError?.message ?? null}
+          lastSuccessAt={pipeline.lastSuccessAt}
+          isFetching={pipeline.isFetching}
+          onRefresh={pipeline.refreshNow}
+        />
 
-        <InvestigationReportSection />
+        <div className={styles.consoleWorkspace}>
+          <RecentShipmentsRail />
+          <div className={styles.consoleWorkspaceMain}>
+            <ShipmentEvidenceSection />
+            <InvestigationReportSection />
+          </div>
+        </div>
 
         <p className={styles.scopeNote}>
           Read-only operator console. System dependency status and per-shipment pipeline evidence
