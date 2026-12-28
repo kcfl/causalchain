@@ -1,7 +1,7 @@
 # CausalChain Level 2 — Submission Evidence Package
 
-> **Status: Templates prepared — no live Level 2 model-backed reports retained yet.**
-> Real sanitized JSON reports and matching Markdown exports will be supplied by Laptop A after executing live provider investigations against the reviewed backend revision.
+> **Status: Submission structure ready — awaiting Laptop A's live sanitized reports on `69b1817`.**
+> Real sanitized JSON reports and matching Markdown exports will be supplied by Laptop A after executing live provider investigations against the reviewed backend revision (`69b1817`).
 >
 > **Do not copy illustrative fixtures from [`../level2-examples/`](../level2-examples/) into this directory as live results.**
 

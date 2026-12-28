@@ -26,7 +26,12 @@ Source: `SYSTEM_PROMPT_V2` in `services/investigator/app/investigator_v2.py` and
    - Withheld (`null`) on `false_alarm` and `inconclusive`.
    - Restart-like actions require `get_pipeline_health` cited, fail on unconfigured or healthy target probes, fail on domain mismatch (`outbox_publication` vs `worker_runtime`), and reject destructive DB/stream commands or auto-execution language.
    - `validation_checks[].read_only` is locked to `true`; `approval_package.human_approval_required` is locked to `true`; `approval_package.execution_allowed` is locked to `false`.
-5. **Deterministic outputs:** `timeline[]` and `findings[]` are generated directly by backend code from collected evidence.
+5. **Bounded two-turn execution & deduplication (`69b1817`):**
+   - Known shipments (`tracking` returns `available`, including `caught_up=true`) collect `get_pipeline_health` once in the same phase if not already requested, deduplicate identical calls without repeating upstream HTTP requests, and transition immediately to a finalization turn that **omits `tools` and `tool_choice`**.
+   - Unknown/unavailable shipments skip `get_pipeline_health` and proceed straight to the no-tools finalization turn.
+   - Any tool call returned on the no-tools finalization turn fails deterministically with `tool_call_on_final_turn`.
+   - `SYSTEM_PROMPT_V2` is compacted (`4,576` chars / `419` words) while keeping every schema field, enum, and safety rule intact.
+6. **Deterministic outputs:** `timeline[]` and `findings[]` are generated directly by backend code from collected evidence.
 
 ## Environment Variables (No Secrets Committed)
 
@@ -36,7 +41,7 @@ Source: `SYSTEM_PROMPT_V2` in `services/investigator/app/investigator_v2.py` and
 | `INVESTIGATOR_EVIDENCE_TIMEOUT_SECONDS` | `5.0` | Per-tool HTTP timeout |
 | `INVESTIGATOR_TOTAL_TIMEOUT_SECONDS` | `60.0` | Single monotonic deadline across turns & failover |
 | `INVESTIGATOR_PRIMARY_TIMEOUT_SECONDS` | `20.0` | Cap for primary provider when fallback is configured |
-| `INVESTIGATOR_MAX_TOOL_ROUNDS` | `3` (v2 uses `max(cfg, 4)`) | Bounded turn limit |
+| `INVESTIGATOR_MAX_TOOL_ROUNDS` | `3` (honored directly by v1 and v2) | Bounded turn limit |
 | `INVESTIGATOR_LLM_PROVIDER` | `gemini` | Primary provider label |
 | `INVESTIGATOR_LLM_BASE_URL` | `""` | OpenAI-compatible base URL (no embedded creds) |
 | `INVESTIGATOR_LLM_MODEL` | `""` | Primary model identifier |
