@@ -23,6 +23,11 @@ from app.health import (
     ReadyResponse,
     SystemStatusResponse,
 )
+from app.pipeline_health import (
+    PipelineHealthReader,
+    PipelineHealthRepository,
+    PipelineHealthResponse,
+)
 from app.tracking import (
     ErrorResponse,
     TrackingProcessingResponse,
@@ -84,6 +89,10 @@ def get_tracking_evidence_reader(request: Request) -> TrackingEvidenceReader:
     return request.app.state.tracking_evidence_reader
 
 
+def get_pipeline_health_reader(request: Request) -> PipelineHealthReader:
+    return request.app.state.pipeline_health_reader
+
+
 def _is_ready(deps: DependenciesStatus) -> bool:
     return deps.postgres.status == "healthy" and deps.redis.status == "healthy"
 
@@ -119,6 +128,7 @@ def create_app(
     dependencies: DependencyManager | None = None,
     tracking_reader: TrackingReader | None = None,
     tracking_evidence_reader: TrackingEvidenceReader | None = None,
+    pipeline_health_reader: PipelineHealthReader | None = None,
 ) -> FastAPI:
     cfg = settings or _load_settings()
     _configure_logging(cfg.log_level)
@@ -130,6 +140,14 @@ def create_app(
         timeout_seconds=cfg.dependency_timeout_seconds,
         stream_name=cfg.stream_name,
         consumer_group=cfg.consumer_group,
+    )
+    pipeline_reader = pipeline_health_reader or PipelineHealthRepository(
+        dep_manager,
+        timeout_seconds=cfg.dependency_timeout_seconds,
+        stream_name=cfg.stream_name,
+        consumer_group=cfg.consumer_group,
+        worker_health_url=cfg.worker_health_url,
+        publisher_health_url=cfg.publisher_health_url,
     )
     owns_dependencies = dependencies is None
 
@@ -156,6 +174,7 @@ def create_app(
     application.state.dependencies = dep_manager
     application.state.tracking_reader = reader
     application.state.tracking_evidence_reader = evidence_reader
+    application.state.pipeline_health_reader = pipeline_reader
     application.state.started_at = time.monotonic()
 
     @application.get("/health/live", response_model=LiveResponse, tags=["health"])
@@ -293,6 +312,35 @@ def create_app(
                 content=ErrorResponse(
                     detail="Shipment not found.",
                     error_code="NOT_FOUND",
+                ).model_dump(),
+            )
+        return JSONResponse(
+            status_code=status.HTTP_200_OK,
+            content=result.model_dump(mode="json"),
+        )
+
+    @application.get(
+        "/api/v1/pipeline/health",
+        response_model=PipelineHealthResponse,
+        responses={status.HTTP_503_SERVICE_UNAVAILABLE: {"model": ErrorResponse}},
+        tags=["tracking"],
+        description=(
+            "Read-only independent evidence for outbox backlog, projection freshness, "
+            "Redis consumer-group/consumer state, and internal worker/publisher health probes."
+        ),
+    )
+    async def get_pipeline_health(
+        pipeline_dep: PipelineHealthReader = Depends(get_pipeline_health_reader),
+    ) -> JSONResponse:
+        try:
+            result = await pipeline_dep.get_health()
+        except TrackingUnavailableError as exc:
+            code = "DATABASE_TIMEOUT" if str(exc) == "timeout" else "DATABASE_UNAVAILABLE"
+            return JSONResponse(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                content=ErrorResponse(
+                    detail="Pipeline health evidence is temporarily unavailable.",
+                    error_code=code,
                 ).model_dump(),
             )
         return JSONResponse(
