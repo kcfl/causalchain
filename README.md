@@ -91,6 +91,16 @@ Retained, sanitized live model-backed reports and operator-console Markdown expo
 - **Investigation traces:** [`docs/submission/traces.md`](./docs/submission/traces.md) (tool calls, field citations, decisions, run history including earlier failed attempts before retry / PR #12)
 - **Model & tool usage declaration:** [`docs/submission/usage.md`](./docs/submission/usage.md) — **3 accepted provider attempts** and **4 read-only evidence lookups** (`2 + 1 + 1`) across the three retained successful reports (**excluding earlier failed requests**). **Prompt, completion, and total token counts are unrecorded**; billed usage, total model turns, costs, provider snapshot revisions, and development-assistant token totals are also unrecorded.
 
+## Level 2 Backend Extension (`feat/level2-investigator`)
+
+Backward-compatible Level 2 additions (`schema_version: "2"` — Level 1 endpoints and `docs/submission/` evidence remain unchanged):
+
+- **Contract & fixtures:** [`docs/level2-investigation-contract.md`](./docs/level2-investigation-contract.md) and 4 validated illustrative fixtures in `docs/level2-examples/` (schema fixtures, not live provider outputs).
+- **Updated design overview (PDF):** [`docs/level2-design.pdf`](./docs/level2-design.pdf)
+- **Verification status & live infrastructure evidence:** [`docs/level2-status.md`](./docs/level2-status.md)
+- **New read-only endpoints:** `GET /api/v1/pipeline/health` on `api` (`:8000`, `api_readonly` PG + Redis `XINFO GROUPS`/`CONSUMERS` + bounded internal probes of `outbox-publisher:9101` and `tracking-worker:9102`) and `POST /api/v2/investigations` on `investigator` (`:8002`, CLI `--schema-version 2`, `execution_allowed: false`, untrusted-data isolation, honest nullable token accounting).
+- **Current limitation:** Live model-backed Level 2 runs require locally configured `INVESTIGATOR_LLM_*` credentials; live token totals are unrecorded on Laptop B.
+
 ## Key Endpoints
 
 | Service | Method | Path | Description |
