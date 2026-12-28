@@ -1176,6 +1176,22 @@ def validate_v2_report_draft(
             ):
                 raise ValueError("recommendation_contradicts_healthy_probe")
 
+        vc_text = " ".join(
+            f"{vc.check} {vc.success_criteria}" for vc in rec.validation_checks
+        ).lower()
+        if (
+            draft.detection.failure_domain == "outbox_publication"
+            and any(tok in vc_text for tok in ("worker_probe", "stream entries", "lag drains"))
+            and not any(tok in vc_text for tok in ("publisher", "outbox", "pending"))
+        ):
+            raise ValueError("validation_check_domain_mismatch")
+        if (
+            draft.detection.failure_domain == "worker_runtime"
+            and any(tok in vc_text for tok in ("publisher_probe", "pending_count"))
+            and not any(tok in vc_text for tok in ("worker", "projection", "lag"))
+        ):
+            raise ValueError("validation_check_domain_mismatch")
+
         rec_status: RecommendationStatus = "proposed"
         withheld_reason: str | None = None
     else:

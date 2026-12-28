@@ -104,8 +104,36 @@ _RECOVERABLE_CODES = frozenset(
         "domain_evidence_mismatch_outbox_published",
         "domain_evidence_mismatch_outbox_pending",
         "domain_probe_contradiction_worker_healthy",
+        "recommendation_must_be_withheld_on_false_alarm",
+        "unsupported_root_cause_on_false_alarm",
+        "validation_check_domain_mismatch",
     }
 )
+
+
+def _correction_instruction_for(reason: str) -> str:
+    if reason in {
+        "recommendation_must_be_withheld_on_false_alarm",
+        "unsupported_root_cause_on_false_alarm",
+    }:
+        return (
+            "For classification='false_alarm', set recommendation=null, root_cause=null, "
+            "and provide a clear non-empty withheld_reason explaining why no remediation "
+            "is needed. Emit ONLY one valid v2 JSON object."
+        )
+    if reason == "validation_check_domain_mismatch":
+        return (
+            "Make validation_checks[].success_criteria match failure_domain: "
+            "outbox_publication validates publisher_probe.status==healthy and "
+            "outbox.pending_count==0 (not worker lag/stream entries); worker_runtime "
+            "validates worker_probe.status==healthy and projection lag drainage. "
+            "Emit ONLY one valid v2 JSON object."
+        )
+    return (
+        "Fix ONLY the listed validation error(s) using the already collected evidence "
+        "and valid_field_paths. Do not invent facts or force unsafe actions. "
+        "Emit ONLY one valid v2 JSON object."
+    )
 
 
 def _is_recoverable_output_error(error_code: str) -> bool:
@@ -214,7 +242,8 @@ Rules:
 - `false_alarm`: ONLY when `projection_caught_up=true` AND pipeline health has NO anomaly
   (`pending_count=0`, `failed_count=0`, Redis lag/pending=0, no failed probes). Set
   `failure_domain="none"`, `severity="none"`, `diagnosis_basis="no_pipeline_lag_observed"`,
-  `confidence="medium"`, `root_cause=null`, `recommendation=null`.
+  `confidence="medium"`, `root_cause=null`, `recommendation=null`, and a clear non-empty
+  `withheld_reason` (e.g. `"No active pipeline lag or anomaly observed."`).
 - `incident`: obey `server_derived_context.excluded_incident_domains` (`PENDING` outbox ->
   never `worker_runtime`/`tracking_projection`/`stream_transport`; `PUBLISHED` outbox -> never
   `outbox_publication`; `worker_probe=healthy` -> never `worker_runtime`). When target probe
@@ -254,7 +283,9 @@ Schema:
 "rollback_conditions":["..."],"rollback_procedure":["..."]},
 "withheld_reason":null|"...","uncertainty_notes":["..."]}
 
-Valid `incident` example (conditional, human-reviewed remediation):
+Illustrative `worker_runtime` example (do NOT copy wording across domains):
+Note: for `outbox_publication`, validate `publisher_probe.status==healthy` and
+`outbox.pending_count==0` (pending-row drainage, not worker lag/stream entries).
 {"detection":{"classification":"incident","failure_domain":"worker_runtime","severity":"high",
 "justification":"Seq 2 is published while projection trails at seq 1 and worker probe failed.",
 "evidence_refs":["ev-1","ev-2"]},
@@ -715,11 +746,7 @@ class TrackingInvestigatorV2:
                             "excluded_incident_domains": observed_context[
                                 "excluded_incident_domains"
                             ],
-                            "instruction": (
-                                "Fix ONLY the listed validation error(s) using the already "
-                                "collected evidence and valid_field_paths. Do not invent facts "
-                                "or force unsafe actions. Emit ONLY one valid v2 JSON object."
-                            ),
+                            "instruction": _correction_instruction_for(exc.reason),
                         }
                         continue
                     logger.warning(

@@ -640,16 +640,17 @@ async def test_v2_false_alarm_and_insufficient_evidence_withhold_recommendation(
     assert rep_fa.recommendation_status == "withheld"
     assert rep_fa.approval_package.status == "withheld"
 
-    # Reject non-null recommendation on false alarm.
+    # Reject non-null recommendation on false alarm (retries once, still fails closed).
     bad_fa = _false_alarm_draft()
     bad_fa["recommendation"] = _incident_draft(refs=["ev-1"])["recommendation"]
-    llm_bad_fa = _ScriptedLLM([_json_reply(bad_fa)])
+    llm_bad_fa = _ScriptedLLM([_json_reply(bad_fa), _json_reply(bad_fa)])
     with pytest.raises(
         InvalidModelOutputError, match="recommendation_must_be_withheld_on_false_alarm"
     ):
         await TrackingInvestigatorV2(evidence_tool=tool_ok, llm_clients=[llm_bad_fa]).investigate(
             _make_request()
         )
+    assert len(llm_bad_fa.seen_messages) == 2
 
     # 404 not_found -> inconclusive + withheld.
     tool_404 = _make_tool(
@@ -1567,7 +1568,7 @@ def test_v2_prompt_examples_both_validate_strictly() -> None:
     from app.investigator_v2 import SYSTEM_PROMPT_V2
     from app.schemas_v2 import EvidenceRecordV2, ModelReportDraftV2, validate_v2_report_draft
 
-    inc_marker = "Valid `incident` example (conditional, human-reviewed remediation):"
+    inc_marker = "outbox.pending_count==0` (pending-row drainage, not worker lag/stream entries)."
     unc_marker = "Valid `inconclusive` example (`false_alarm` also requires >=1"
     inc_json = SYSTEM_PROMPT_V2.split(inc_marker, 1)[1].split(unc_marker, 1)[0].strip()
     unc_json = SYSTEM_PROMPT_V2.split("`alternative_hypotheses`):", 1)[1].strip()
@@ -1847,3 +1848,164 @@ async def test_v2_non_recoverable_safety_errors_never_retry() -> None:
                 _make_request()
             )
         assert len(llm.seen_messages) == 1
+
+
+async def test_v2_false_alarm_recommendation_and_root_cause_retry_targeted() -> None:
+    tool_ok = _make_tool(
+        httpx.Response(200, json=_evidence_payload(caught_up=True)),
+        httpx.Response(
+            200,
+            json=_pipeline_payload(
+                worker_status="healthy",
+                worker_error=None,
+                total_shipments=5,
+                projected_shipments=5,
+            ),
+        ),
+    )
+    bad_rec = _false_alarm_draft()
+    bad_rec["recommendation"] = _incident_draft(refs=["ev-1", "ev-2"])["recommendation"]
+    good_fa = _false_alarm_draft()
+    good_fa["withheld_reason"] = "No active pipeline lag or anomaly observed."
+
+    llm_rec = _ScriptedLLM(
+        [
+            _json_reply(
+                bad_rec,
+                usage=TokenUsage(prompt_tokens=400, completion_tokens=250, total_tokens=650),
+            ),
+            _json_reply(
+                good_fa,
+                usage=TokenUsage(prompt_tokens=450, completion_tokens=180, total_tokens=630),
+            ),
+        ]
+    )
+    rep = await TrackingInvestigatorV2(evidence_tool=tool_ok, llm_clients=[llm_rec]).investigate(
+        _make_request()
+    )
+    assert rep.detection.classification == "false_alarm"
+    assert rep.diagnosis.root_cause is None
+    assert rep.recommendation is None
+    assert rep.recommendation_status == "withheld"
+    assert rep.approval_package.status == "withheld"
+    assert rep.withheld_reason == "No active pipeline lag or anomaly observed."
+    assert len(rep.usage.attempts) == 2
+    assert rep.usage.attempts[0].error_code == "recommendation_must_be_withheld_on_false_alarm"
+    assert rep.usage.tokens_reported is True
+    assert rep.usage.total_tokens == 1280
+    feedback = json.loads(llm_rec.seen_messages[1][-1]["content"])
+    assert "recommendation=null" in feedback["instruction"]
+    assert "root_cause=null" in feedback["instruction"]
+    assert "withheld_reason" in feedback["instruction"]
+
+    # Non-null root_cause on false_alarm also uses the targeted 1-retry correction.
+    bad_rc = _false_alarm_draft()
+    bad_rc["diagnosis"]["root_cause"] = "Spurious alert threshold."
+    llm_rc = _ScriptedLLM([_json_reply(bad_rc), _json_reply(good_fa)])
+    rep_rc = await TrackingInvestigatorV2(evidence_tool=tool_ok, llm_clients=[llm_rc]).investigate(
+        _make_request()
+    )
+    assert rep_rc.diagnosis.root_cause is None
+    assert rep_rc.recommendation is None
+    assert rep_rc.usage.attempts[0].error_code == "unsupported_root_cause_on_false_alarm"
+
+    # Low remaining budget skips retry and never leaks invalid recommendation.
+    llm_low = _ScriptedLLM([_json_reply(bad_rec)])
+    with pytest.raises(
+        InvalidModelOutputError, match="recommendation_must_be_withheld_on_false_alarm"
+    ):
+        await TrackingInvestigatorV2(
+            evidence_tool=tool_ok,
+            llm_clients=[llm_low],
+            total_timeout_seconds=0.5,
+            primary_timeout_seconds=0.5,
+        ).investigate(_make_request())
+    assert len(llm_low.seen_messages) == 1
+
+
+async def test_v2_validation_check_domain_mismatch_enforces_component_criteria() -> None:
+    tool_pub = _make_tool(
+        httpx.Response(200, json=_evidence_payload(outbox_status="PENDING")),
+        httpx.Response(
+            200,
+            json=_pipeline_payload(
+                worker_status="healthy",
+                worker_error=None,
+                publisher_status="unavailable",
+                publisher_error="timeout",
+                pending_count=2,
+            ),
+        ),
+    )
+    copied_worker_vc = _incident_draft(
+        domain="outbox_publication",
+        diagnosis_basis="observed_probe_failure",
+        root_cause="Publisher probe timed out while seq 2 remains PENDING.",
+        causal_chain=[
+            {
+                "step": 1,
+                "component": "outbox-publisher",
+                "observation": "Event seq 2 is PENDING and publisher_probe timed out.",
+                "evidence_refs": ["ev-1", "ev-2"],
+                "field_paths": [
+                    "ev-1:data.accepted.outbox.status",
+                    "ev-2:data.publisher_probe.status",
+                ],
+            }
+        ],
+        recommendation={
+            "proposed_remediation": "Inspect outbox-publisher logs; restart only if faulty.",
+            "justification": "Pending outbox rows coincide with publisher probe timeout.",
+            "evidence_refs": ["ev-1", "ev-2"],
+            "prerequisites": ["Human approval."],
+            "ordered_steps": ["Inspect outbox-publisher logs (read-only)."],
+            "affected_components": ["outbox-publisher"],
+            "impact": "Pending outbox rows remain durable in PostgreSQL.",
+            "risks_and_mitigations": [{"risk": "Redis OOM", "mitigation": "Check memory first."}],
+            "validation_checks": [
+                {
+                    "check": "GET /api/v1/pipeline/health",
+                    "success_criteria": "worker_probe.status==healthy and lag drains.",
+                    "read_only": True,
+                }
+            ],
+            "rollback_conditions": ["Repeated errors."],
+            "rollback_procedure": ["Stop outbox-publisher and escalate."],
+        },
+    )
+    fixed_pub = json.loads(json.dumps(copied_worker_vc))
+    fixed_pub["recommendation"]["validation_checks"][0]["success_criteria"] = (
+        "publisher_probe.status==healthy and outbox.pending_count==0."
+    )
+    llm_pub = _ScriptedLLM([_json_reply(copied_worker_vc), _json_reply(fixed_pub)])
+    rep_pub = await TrackingInvestigatorV2(
+        evidence_tool=tool_pub, llm_clients=[llm_pub]
+    ).investigate(_make_request())
+    assert rep_pub.usage.attempts[0].error_code == "validation_check_domain_mismatch"
+    assert "pending_count==0" in rep_pub.recommendation.validation_checks[0].success_criteria
+
+    # Checking BOTH publisher_probe and worker_probe stays valid.
+    both_vc = json.loads(json.dumps(fixed_pub))
+    both_vc["recommendation"]["validation_checks"][0]["success_criteria"] = (
+        "publisher_probe.status==healthy, outbox.pending_count==0, and worker_probe healthy."
+    )
+    rep_both = await TrackingInvestigatorV2(
+        evidence_tool=tool_pub, llm_clients=[_ScriptedLLM([_json_reply(both_vc)])]
+    ).investigate(_make_request())
+    assert rep_both.recommendation_status == "proposed"
+
+    # Worker incident copying publisher-only criteria is also caught.
+    tool_worker = _make_tool(
+        httpx.Response(200, json=_evidence_payload(outbox_status="PUBLISHED")),
+        httpx.Response(200, json=_pipeline_payload(worker_status="unavailable")),
+    )
+    copied_pub_vc = _incident_draft()
+    copied_pub_vc["recommendation"]["validation_checks"][0]["success_criteria"] = (
+        "publisher_probe.status==healthy and pending_count==0."
+    )
+    llm_worker = _ScriptedLLM([_json_reply(copied_pub_vc), _json_reply(copied_pub_vc)])
+    with pytest.raises(InvalidModelOutputError, match="validation_check_domain_mismatch"):
+        await TrackingInvestigatorV2(
+            evidence_tool=tool_worker, llm_clients=[llm_worker]
+        ).investigate(_make_request())
+    assert len(llm_worker.seen_messages) == 2
