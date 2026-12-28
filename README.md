@@ -92,16 +92,28 @@ Retained, sanitized live model-backed reports and operator-console Markdown expo
 - **Investigation traces:** [`docs/submission/traces.md`](./docs/submission/traces.md) (tool calls, field citations, decisions, run history including earlier failed attempts before retry / PR #12)
 - **Model & tool usage declaration:** [`docs/submission/usage.md`](./docs/submission/usage.md) — **3 accepted provider attempts** and **4 read-only evidence lookups** (`2 + 1 + 1`) across the three retained successful reports (**excluding earlier failed requests**). **Prompt, completion, and total token counts are unrecorded**; billed usage, total model turns, costs, provider snapshot revisions, and development-assistant token totals are also unrecorded.
 
-## Level 2 Backend Extension (`feat/level2-investigator`)
+## Level 2 Extension (`feat/level2-investigator`)
 
 Backward-compatible Level 2 additions (`schema_version: "2"` — Level 1 endpoints and `docs/submission/` evidence remain unchanged):
 
-- **Contract & fixtures:** [`docs/level2-investigation-contract.md`](./docs/level2-investigation-contract.md) and 4 validated illustrative fixtures in `docs/level2-examples/` (schema fixtures, not live provider outputs).
-- **Updated design overview (PDF):** [`docs/level2-design.pdf`](./docs/level2-design.pdf)
+- **Design overview (3-page PDF):** [`docs/level2-design.pdf`](./docs/level2-design.pdf) (architecture, `GET /api/v1/pipeline/health`, reliability guardrails, untrusted-data isolation, audited live evidence, limitations, and roadmap)
+- **Contract & illustrative fixtures:** [`docs/level2-investigation-contract.md`](./docs/level2-investigation-contract.md) and 4 validated schema fixtures under `docs/level2-examples/` (not live outputs).
 - **Verification status & live infrastructure evidence:** [`docs/level2-status.md`](./docs/level2-status.md)
-- **New read-only endpoints:** `GET /api/v1/pipeline/health` on `api` (`:8000`, `api_readonly` PG + Redis `XINFO GROUPS`/`CONSUMERS` + bounded internal probes of `outbox-publisher:9101` and `tracking-worker:9102`) and `POST /api/v2/investigations` on `investigator` (`:8002`, CLI `--schema-version 2`, deterministic pre-collection + single `tools=[]` synthesis call with `valid_field_paths` context and at most 1 bounded repair retry, `execution_allowed: false`, untrusted-data isolation, honest nullable token accounting).
-- **Submission templates & audit tool:** [`docs/level2-submission/`](./docs/level2-submission/) (`README.md`, `prompts-and-config.md`, `demo-script.md`, `live-demo-runbook.md`, `traces.md`, `usage.md`) and `scripts/audit_level2_evidence.py`.
-- **Current limitation:** Live model-backed Level 2 runs require locally configured `INVESTIGATOR_LLM_*` credentials; live token totals remain pending Laptop A verification on `9141e7c`.
+- **New read-only endpoints:** `GET /api/v1/pipeline/health` on `api` (`:8000`, `api_readonly` PG + Redis `XINFO GROUPS`/`CONSUMERS` + bounded internal probes of `outbox-publisher:9101` and `tracking-worker:9102`) and `POST /api/v2/investigations` on `investigator` (`:8002`, CLI `--schema-version 2`, deterministic pre-collection + classification-scoped `tools=[]` synthesis with `publication_state`, `valid_field_paths`, withheld-only prompt, and at most 1 bounded repair retry; `execution_allowed: false`, untrusted-data isolation, honest nullable token accounting).
+
+Retained, audited live model-backed Level 2 reports (`6/6 HTTP 200`, `6/6 ok: true` via [`scripts/audit_level2_evidence.py`](./scripts/audit_level2_evidence.py)) on frozen runtime **`c766cea`** + frontend PR #14 **`52828fd`** (`nvidia_nemotron` / `nvidia/nemotron-3.5-lightning-30b-a3b`):
+
+| Run | Scenario | Tracking ID | Outcome | Attempts / Tokens | Report & Export |
+| --- | --- | --- | --- | --- | --- |
+| **A** | Worker probe failure | `CC-L2A-52603` | `incident` / `worker_runtime` / `high` (`observed_probe_failure`) | `1` / `5,079` | [`worker_probe_failure.json`](./docs/level2-submission/worker_probe_failure.json) · [`.md`](./docs/level2-submission/worker_probe_failure.md) |
+| **B1** | Publisher backlog | `CC-L2B-85672` | `incident` / `outbox_publication` / `low` (`observed_probe_failure`) | `2` / `10,592` | [`publisher_backlog_run1.json`](./docs/level2-submission/publisher_backlog_run1.json) · [`.md`](./docs/level2-submission/publisher_backlog_run1.md) |
+| **B2** | Publisher backlog repeat | `CC-L2B-85672` | `incident` / `outbox_publication` / `high` (`observed_probe_failure`) | `2` / `10,604` | [`publisher_backlog_run2.json`](./docs/level2-submission/publisher_backlog_run2.json) · [`.md`](./docs/level2-submission/publisher_backlog_run2.md) |
+| **C1** | Recovered (`caught_up`) | `CC-L2A-48345` | `false_alarm` / `none` / `withheld` | `1` / `3,423` | [`recovered_run1.json`](./docs/level2-submission/recovered_run1.json) · [`.md`](./docs/level2-submission/recovered_run1.md) |
+| **C2** | Recovered repeat | `CC-L2A-48345` | `false_alarm` / `none` / `withheld` | `1` / `3,387` | [`recovered_run2.json`](./docs/level2-submission/recovered_run2.json) · [`.md`](./docs/level2-submission/recovered_run2.md) |
+| **D** | Unknown tracking ID | `CC-L2D-MISS-5572` | `inconclusive` / `unknown` / `withheld` | `1` / `1,717` | [`insufficient_evidence.json`](./docs/level2-submission/insufficient_evidence.json) · [`.md`](./docs/level2-submission/insufficient_evidence.md) |
+
+- **Submission package, traces & usage:** [`docs/level2-submission/README.md`](./docs/level2-submission/README.md) · [`traces.md`](./docs/level2-submission/traces.md) (incl. pre-`c766cea` failure history) · [`usage.md`](./docs/level2-submission/usage.md) (**`30,951` prompt + `3,851` completion = `34,802` tokens**, **`8` model calls** incl. 2 `validation_check_domain_mismatch` repairs, **`11` read-only tool calls**; billed costs, snapshot revisions, and dev-assistant tokens unrecorded) · [`investigator_logs_c766cea.txt`](./docs/level2-submission/investigator_logs_c766cea.txt) · [`prompts-and-config.md`](./docs/level2-submission/prompts-and-config.md) · [`live-demo-runbook.md`](./docs/level2-submission/live-demo-runbook.md) · [`demo-script.md`](./docs/level2-submission/demo-script.md).
+- **Remaining limitations:** Stopping a Docker container drops its DNS entry (`unavailable/timeout` cannot prove process exit without logs); `B1`/`B2` severity variance (`low` vs `high`) and `C1` generic `withheld_reason` illustrate LLM variance requiring human review; `max_tokens=1600` requires monitoring `llm_output_truncated` on Gemini thinking models; Case E sequence-gap lag is pipeline-test-only; operator approval decisions in PR #14 are explicitly `local_only`.
 
 ## Key Endpoints
 

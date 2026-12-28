@@ -1,46 +1,57 @@
 # CausalChain Level 2 — Submission Evidence Package
 
-> **Status: Submission structure ready — runtime frozen at `9141e7c` (PR #15, 5/5 CI passed); awaiting Laptop A's live sanitized reports.**
-> Real sanitized JSON reports and matching Markdown exports will be supplied by Laptop A after executing live provider investigations against `9141e7c`.
->
-> **Do not copy illustrative fixtures from [`../level2-examples/`](../level2-examples/) into this directory as live results.**
+> **Status: Finalized & audited — `6/6 HTTP 200` on frozen backend runtime `c766cea` (PR #15) + frontend PR #14 `52828fd`.**
+> All six sanitized approval packages pass [`scripts/audit_level2_evidence.py`](../../scripts/audit_level2_evidence.py) (`ok: true`, zero errors, zero warnings, zero notes).
+> Total retained usage across these six investigations: **`30,951` prompt + `3,851` completion = `34,802` tokens**, **`8` model calls** (`6` accepted + `2` bounded `validation_check_domain_mismatch` repairs), and **`11` read-only tool calls** (`nvidia_nemotron` / `nvidia/nemotron-3.5-lightning-30b-a3b`).
 
-Level 1 audited evidence remains untouched under [`../submission/`](../submission/).
+Level 1 audited evidence remains untouched under [`../submission/`](../submission/). Illustrative schema fixtures remain clearly separated under [`../level2-examples/`](../level2-examples/) and are not counted here.
 
-## Planned Live Artifacts (Populate from Real Runs Only)
+## Retained Audited Live Artifacts (`c766cea` + `52828fd`)
 
-| Scenario | Tracking ID (example) | Expected Outcome | Files |
-| --- | --- | --- | --- |
-| Worker probe failure | `CC-L2-LIVE-WORKER-01` | `incident` / `worker_runtime` / `observed_probe_failure` / `pending_review` (process stoppage unconfirmed) | `worker_probe_failure.json` · `worker_probe_failure.md` |
-| Publisher backlog | `CC-L2-LIVE-PUB-01` | `incident` / `outbox_publication` / `observed_probe_failure` / `pending_review` | `publisher_backlog.json` · `publisher_backlog.md` |
-| Healthy worker lag | `CC-L2-LIVE-HLAG-01` | `incident` / `tracking_projection` / `suspected_component_failure` / no blind worker restart | `healthy_worker_lag.json` · `healthy_worker_lag.md` |
-| Caught up (no anomaly) | `CC-L2-LIVE-OK-01` | `false_alarm` / `none` / `no_pipeline_lag_observed` / `withheld` | `false_alarm.json` · `false_alarm.md` |
-| Unknown tracking ID | `CC-L2-LIVE-UNKNOWN-01` | `inconclusive` / `unknown` / `inconclusive` / `withheld` | `insufficient_evidence.json` · `insufficient_evidence.md` |
+| Run | Scenario | Tracking ID | Outcome | Attempts / Tokens | Decision (`local_only`) | Files |
+| --- | --- | --- | --- | --- | --- | --- |
+| **A** | Worker probe failure (`outbox=PUBLISHED`) | `CC-L2A-52603` | `incident` / `worker_runtime` / `high` / `observed_probe_failure` (`medium`, stoppage unconfirmed) | `1` / `5,079` | `approved` | [`worker_probe_failure.json`](./worker_probe_failure.json) · [`worker_probe_failure.md`](./worker_probe_failure.md) |
+| **B1** | Publisher backlog (`outbox=PENDING`) | `CC-L2B-85672` | `incident` / `outbox_publication` / `low` / `observed_probe_failure` (`low`, drainage check required) | `2` / `10,592` | `revision_requested` | [`publisher_backlog_run1.json`](./publisher_backlog_run1.json) · [`publisher_backlog_run1.md`](./publisher_backlog_run1.md) |
+| **B2** | Publisher backlog repeat (`outbox=PENDING`) | `CC-L2B-85672` | `incident` / `outbox_publication` / `high` / `observed_probe_failure` (`medium`, drainage check required) | `2` / `10,604` | `rejected` | [`publisher_backlog_run2.json`](./publisher_backlog_run2.json) · [`publisher_backlog_run2.md`](./publisher_backlog_run2.md) |
+| **C1** | Recovered (`caught_up`, `seq 2/2`) | `CC-L2A-48345` | `false_alarm` / `none` / `none` / `no_pipeline_lag_observed` / `withheld` | `1` / `3,423` | `pending` (locked) | [`recovered_run1.json`](./recovered_run1.json) · [`recovered_run1.md`](./recovered_run1.md) |
+| **C2** | Recovered repeat (`caught_up`, `seq 2/2`) | `CC-L2A-48345` | `false_alarm` / `none` / `none` / `no_pipeline_lag_observed` / `withheld` | `1` / `3,387` | `pending` (locked) | [`recovered_run2.json`](./recovered_run2.json) · [`recovered_run2.md`](./recovered_run2.md) |
+| **D** | Unknown tracking ID (`404 not_found`) | `CC-L2D-MISS-5572` | `inconclusive` / `unknown` / `none` / `inconclusive` / `withheld` | `1` / `1,717` | `pending` (locked) | [`insufficient_evidence.json`](./insufficient_evidence.json) · [`insufficient_evidence.md`](./insufficient_evidence.md) |
 
-## Companion Files in This Directory
+- **Sanitized runtime log:** [`investigator_logs_c766cea.txt`](./investigator_logs_c766cea.txt) (72 lines confirming both `validation_check_domain_mismatch` repair retries on `B1`/`B2` and zero `llm_output_truncated` warnings).
+- **Hygiene note:** Raw summary/handoff files containing machine-local Windows paths and large UI screenshots from the verification archive were intentionally excluded from this public repository directory; only the sanitized packages, Markdown exports, and sanitized container log are committed.
 
-- [`traces.md`](./traces.md) — Structured investigation trace template (including failed/retried attempts).
-- [`usage.md`](./usage.md) — Honest model, tool, and token usage declaration.
+## Companion Files
+
+- [`../level2-design.pdf`](../level2-design.pdf) — 3-page Level 2 architecture, reliability, safety, and audited live evidence PDF.
+- [`../level2-status.md`](../level2-status.md) — Backend unit, live infrastructure, and live model-backed verification summary.
+- [`traces.md`](./traces.md) — Complete per-run traces (all 6 `c766cea` runs) plus preserved pre-`c766cea` failure history (`b29e9e6` → `0b0528c`).
+- [`usage.md`](./usage.md) — Honest model, tool, and token usage declaration (`30,951 + 3,851 = 34,802`, `8` calls, `11` tool calls).
 - [`prompts-and-config.md`](./prompts-and-config.md) — Prompt invariants, tool specs, environment variables, and safety boundaries.
 - [`live-demo-runbook.md`](./live-demo-runbook.md) — Reproducible isolated Docker Compose runbook (PowerShell + Bash).
 - [`demo-script.md`](./demo-script.md) — Concise 3–5 minute judge walkthrough script.
 
-## Live Report Ingestion Workflow (Once Laptop A Delivers Reports)
+## Re-Running the Evidence Audit
 
-1. Place each sanitized `.json` report and its matching `.md` console export under `docs/level2-submission/` using the filenames in the table above (record any skipped/pipeline-only case honestly, e.g., Case E).
-2. Run the audit script from the repository root (checks schema validity, citation resolution, recommendation completeness, attempt-by-attempt token accounting, approval-package consistency, `execution_allowed=false`, and secret/machine-path hygiene across each `.json` and matching `.md` export):
-   ```powershell
-   services\investigator\.venv\Scripts\python.exe scripts/audit_level2_evidence.py docs/level2-submission/*.json
-   ```
-   (On Linux/macOS or via `uv`: `uv run --directory services/investigator --frozen python ../../scripts/audit_level2_evidence.py ../../docs/level2-submission/*.json`.)
-3. Populate [`traces.md`](./traces.md) verbatim (including all earlier failed/rejected `502`/`503`/`504` runs such as `69b1817` and any Gemini/Nemotron retries) and update aggregate totals in [`usage.md`](./usage.md) (keep fields `null`/unrecorded if any retained attempt omitted counts; report `total_tokens > prompt_tokens + completion_tokens` verbatim when thinking tokens are included).
-4. Replace Section 7 placeholders in the three-page design document source, render `docs/level2-design.pdf`, verify 3 pages visually, and run secret/path scans before committing.
+```powershell
+services\investigator\.venv\Scripts\python.exe scripts/audit_level2_evidence.py `
+  docs/level2-submission/recovered_run1.json `
+  docs/level2-submission/recovered_run2.json `
+  docs/level2-submission/publisher_backlog_run1.json `
+  docs/level2-submission/publisher_backlog_run2.json `
+  docs/level2-submission/worker_probe_failure.json `
+  docs/level2-submission/insufficient_evidence.json
+```
 
-## Pre-Commit Sanitization Checklist
+(On Linux/macOS or via `uv`: `uv run --directory services/investigator --frozen python ../../scripts/audit_level2_evidence.py ../../docs/level2-submission/*.json`.)
 
-- [ ] Every retained `.json` validates with `InvestigationReportV2.model_validate()` and `validate_v2_report_draft()`.
-- [ ] Zero API keys, bearer tokens, DB passwords, internal local paths, or unredacted PII appear anywhere in JSON or Markdown.
-- [ ] `usage.tokens_reported` is `true` only when every attempt reported integer `prompt_tokens`, `completion_tokens`, and `total_tokens`; otherwise totals stay `null`.
-- [ ] `approval_package.execution_allowed` is `false` and `human_approval_required` is `true` in every file.
-- [ ] All failed, timed-out, or rejected provider attempts are recorded in [`traces.md`](./traces.md) and disclosed in [`usage.md`](./usage.md).
-- [ ] Matching `.md` exports preserve `evidence_refs`, `field_paths`, `diagnosis_basis`, caveats, and `usage`.
+Verified result: **exit `0`**, **6/6 `ok: true`**, `errors: []`, `warnings: []`, `notes: []`.
+
+## Completed Sanitization & Audit Checklist
+
+- [x] Every retained `.json` validates with `InvestigationReportV2.model_validate()` and `validate_v2_report_draft()` (`6/6 ok: true`).
+- [x] Zero API keys, bearer tokens, DB passwords, internal local paths, or unredacted PII appear anywhere in committed JSON, Markdown, or log files.
+- [x] `usage.tokens_reported` is `true` across all 6 reports (`30,951` prompt + `3,851` completion = `34,802` total).
+- [x] `approval_package.execution_allowed` is `false` and `human_approval_required` is `true` in every file.
+- [x] Both `B1`/`B2` repair retries (`validation_check_domain_mismatch`) and all earlier failed/rejected attempts (`b29e9e6` → `0b0528c`) are preserved in [`traces.md`](./traces.md) and disclosed in [`usage.md`](./usage.md).
+- [x] Matching `.md` exports preserve `investigation_id`, `diagnosis_basis`, `execution_allowed=false`, and `decision` with zero extra model calls.
+- [x] Notable quality observations documented honestly: `B1` (`low`/`low`) vs `B2` (`high`/`medium`) severity/confidence variance, `C1` generic `withheld_reason`, and `B1` accurate `"not yet published"` prose (avoiding naive regex false positives).

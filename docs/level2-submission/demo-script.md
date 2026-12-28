@@ -32,6 +32,7 @@ Concise walkthrough for judges. Keeps **verified live telemetry** distinct from 
 - **Action:** Stop `outbox-publisher`, append event `seq 3` (`IN_TRANSIT`), observe `outbox.pending_count >= 1`, `redis_consumer_group.lag == 0`, `publisher_probe.status == "unavailable"`, and **`worker_probe.status == "healthy"`**.
 - **Point out:**
   - CausalChain pinpoints `outbox_publication` instead of blaming the healthy worker.
+  - `server_derived_context.publication_state == "PENDING"` rejects any copied `"published"` claim in justifications (`justification_publication_state_mismatch`), and validation checks must verify pending outbox drainage (`outbox.pending_count==0` or `outbox.status==PUBLISHED`, not worker lag alone).
   - Backend guardrails reject any recommendation attempting to restart `tracking-worker` when `outbox.status == "PENDING"` and `worker_probe` is `healthy`.
 - **Recovery:** Start `outbox-publisher` and confirm `outbox.pending_count == 0`, `seq 3 == seq 3`, and `publisher_probe.status == "healthy"`.
 
@@ -39,10 +40,10 @@ Concise walkthrough for judges. Keeps **verified live telemetry** distinct from 
 
 - **Action:** Run `POST /api/v2/investigations` for unknown ID `CC-L2-DEMO-UNKNOWN-99` (`GET .../evidence` → `404`).
 - **Point out:**
-  - Fast path: unknown/unavailable shipments **skip** `get_pipeline_health` during pre-collection and pass only `ev-1` to the single no-tools synthesis call.
+  - Fast path: unknown/unavailable shipments **skip** `get_pipeline_health` during pre-collection and use the compact **withheld-only prompt** (`SYSTEM_PROMPT_V2_WITHHELD`, no `recommendation` object schema) with only `ev-1`.
   - `classification == "inconclusive"`, `diagnosis_basis == "inconclusive"`, `severity == "none"`, `confidence == "none"`.
   - `causal_chain: []` remains valid on `inconclusive` and `false_alarm`; `root_cause == null`, **`recommendation == null`**, `approval_package.status == "withheld"`, explicit `withheld_reason`.
-  - Recovered (`caught_up == true`) discipline: backend pre-collects `get_pipeline_health` once before the single `tools=[]` synthesis call so `caught_up == true` cannot be labeled `false_alarm` when `get_pipeline_health` reports an active platform anomaly.
+  - Recovered (`caught_up == true`) discipline: backend pre-collects `get_pipeline_health` once. If **no** platform anomaly exists, it selects the compact withheld-only prompt (`allowed_classifications: ["false_alarm", "inconclusive"]`); if an active platform anomaly **does** exist, it keeps the full prompt (`["incident", "inconclusive"]`) so a platform-wide outage cannot be dismissed as `false_alarm`.
 
 ## Segment 5 — Human Approval Boundary & Honest Usage (45s)
 
