@@ -19,9 +19,20 @@ All Level 1 endpoints, schemas (`schema_version: "1"`), validation logic, and `d
 | Service | Checks | Result |
 | --- | --- | --- |
 | `services/api` | `ruff check .`, `ruff format --check .`, `pytest -m "not integration"` | **Pass** — `52 passed, 4 deselected` (`7` new `test_pipeline_health_unit.py` tests + `45` existing) |
-| `services/investigator` | `ruff check .`, `ruff format --check .`, `pytest -m "not integration"` | **Pass** — `61 passed` (`51` existing Level 1 + `10` new Level 2 tests) |
+| `services/investigator` | `ruff check .`, `ruff format --check .`, `pytest -m "not integration"` | **Pass** — `68 passed` (`51` existing Level 1 + `17` Level 2 tests, incl. all 4 illustrative fixtures) |
+| `services/scanner` | `ruff check .`, `pytest -m "not integration"` | **Pass** — `16 passed, 17 deselected` |
+| `services/pipeline` | `ruff check .`, `pytest -m "not integration"` | **Pass** — `8 passed, 11 deselected` |
 | Compose schema | `docker compose config --quiet` | **Pass** — exit `0` |
 | CLI surface | `python -m app.cli --help` | **Pass** — `--schema-version {1,2}` present |
+
+Level 2 reliability hardening (post-`b29e9e6` review) adds and tests:
+- `diagnosis.diagnosis_basis` (`observed_probe_failure`, `suspected_component_failure`, `confirmed_root_cause`, `no_pipeline_lag_observed`, `inconclusive`); `confirmed_root_cause` rejected on current HTTP probes.
+- Positive stopped/crashed/dead claims rejected for **both worker and publisher** regardless of HTTP probe timeout, DNS/unreachable, HTTP `503`, or `not_configured`.
+- `confidence: "high"` rejected on all incidents lacking direct process-exit/log evidence and on `false_alarm` lacking upstream scanner logs; `not_configured` caps component-runtime confidence at `"low"` and blocks restart recommendations.
+- False-alarm discipline: `caught_up: true` cannot emit `false_alarm` when `get_pipeline_health` reports any active pipeline anomaly (pending/failed outbox, Redis lag/pending, failed probe, or unprojected shipments).
+- Recommendation integrity: restart-like actions require `get_pipeline_health` cited, reject healthy/unconfigured target probes and domain mismatches (`outbox_publication` vs `worker_runtime`), and reject destructive SQL/Redis or auto-execution phrases.
+- Conflicting/incomplete evidence (`projected > accepted`, `accepted == projected` with `caught_up=false`, missing `accepted`/`outbox`) forces `inconclusive` + withheld remediation.
+- Submission templates prepared under [`docs/level2-submission/`](./level2-submission/) (zero live Level 2 reports committed; illustrative fixtures explicitly labelled under [`docs/level2-examples/README.md`](./level2-examples/README.md)).
 
 Level 2 fixture coverage includes:
 - Incident with `worker_probe: unavailable` (diagnosis allowed, `medium` confidence, full recommendation with risk/mitigation/validation/rollback, `approval_package.status: "pending_review"`, `execution_allowed: false`, deterministic UTC timeline, exact lag finding, full token sum across 3 turns).
@@ -37,7 +48,7 @@ Level 2 fixture coverage includes:
 
 ## 2. Live Docker Compose Infrastructure Verification (Verified)
 
-Ran against isolated disposable project `cc-l2-81ebfbe1` (`API_PORT=18000`, `SCANNER_PORT=18001`, `INVESTIGATOR_PORT=18002`, real PostgreSQL 17, Redis 7.4 AOF/`noeviction`, `scanner-migrate`, `scanner`, `outbox-publisher`, `tracking-worker`, `api`, `investigator`; torn down via `docker compose down -v --remove-orphans`).
+Ran against isolated disposable project `cc-l2-81ebfbe1` (`API_PORT=18000`, `SCANNER_PORT=18001`, `INVESTIGATOR_PORT=18002`, real PostgreSQL 17, Redis 7.4 AOF/`noeviction`, `scanner-migrate`, `scanner`, `outbox-publisher`, `tracking-worker`, `api`, `investigator`; torn down via `docker compose down -v --remove-orphans`). Note: `services/api`, `services/scanner`, `services/pipeline`, and `compose.yaml` were unchanged by the post-`b29e9e6` reliability pass.
 
 - **Existing API live integration suite:** `uv run --directory services/api --frozen pytest -m integration` → **`4 passed, 52 deselected in 3.53s`**.
 - **Investigator unconfigured boundary:** `GET :18002/health/live` → `200`; `GET :18002/health/ready` → `503`; `POST :18002/api/v2/investigations` → `503` (no LLM key configured on Laptop B).
@@ -65,4 +76,4 @@ Notes:
 - **Fixture disclaimer:** All 4 JSON files under `docs/level2-examples/` are **illustrative schema fixtures**, not live provider outputs.
 - **Level 2 UI (`apps/web/`):** Owned by Laptop A; untouched on this branch.
 - **Remaining roadmap items:** Container log inspection, schema/config/dependency evidence adapters, persisted approval records, and continuous fault/traffic generation remain out of scope for this branch.
-- **Draft PR creation:** GitHub CLI (`gh`) is unauthenticated and the previous browser-subagent session hit quota `429`; open the draft PR manually via the compare URL `https://github.com/kcfl/causalchain/compare/main...feat/level2-investigator?expand=1`.
+- **Draft PR creation:** Handled by Laptop A. Compare URL: `https://github.com/kcfl/causalchain/compare/main...feat/level2-investigator?expand=1`.

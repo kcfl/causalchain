@@ -24,7 +24,8 @@
     ]
   },
   "diagnosis": {
-    "root_cause": "outbox-publisher is unreachable while committed PENDING outbox rows await relay to Redis Streams.",
+    "diagnosis_basis": "observed_probe_failure",
+    "root_cause": "outbox-publisher is unreachable on its internal health probe while committed PENDING outbox rows await relay; process stoppage is unconfirmed.",
     "confidence": "medium",
     "confidence_justification": "Consistent across outbox PENDING state, pending_count=3, healthy worker, and unreachable publisher probe, without container exit logs.",
     "causal_chain": [

@@ -60,6 +60,7 @@ _ALLOWED_V2_SCHEMA_FIELDS = frozenset(
         "severity",
         "justification",
         "evidence_refs",
+        "diagnosis_basis",
         "root_cause",
         "confidence",
         "confidence_justification",
@@ -203,6 +204,8 @@ Security and Evidence Rules:
        "evidence_refs": ["ev-1"]
      },
      "diagnosis": {
+       "diagnosis_basis": "observed_probe_failure" | "suspected_component_failure"
+         | "no_pipeline_lag_observed" | "inconclusive",
        "root_cause": "..." | null,
        "confidence": "high" | "medium" | "low" | "none",
        "confidence_justification": "...",
@@ -233,19 +236,33 @@ Security and Evidence Rules:
      "withheld_reason": null | "...",
      "uncertainty_notes": ["..."]
    }
-6. Strict Classification Rules:
-   - `inconclusive`: `get_tracking_evidence` is `not_found`/`unavailable`, or comparison is
-     incomplete (`accepted` or `outbox` missing while not caught up). Must set `severity="none"`,
-     `confidence="none"`, `root_cause=null`, `recommendation=null`, and explain `withheld_reason`.
-   - `false_alarm`: `comparison.projection_caught_up` is `true`. Must set `failure_domain="none"`,
-     `severity="none"`, `root_cause=null`, `recommendation=null`, and explain `withheld_reason`.
+6. Strict Classification, Confidence & Recommendation Rules:
+   - NEVER use `diagnosis_basis="confirmed_root_cause"` or `confidence="high"` from current HTTP
+     probes alone (probes do not inspect container exit codes, logs, or upstream scanner logs).
+   - NEVER positively assert a stopped, crashed, dead, or halted worker OR publisher in
+     `root_cause`: a timeout, DNS failure, unreachable endpoint, HTTP 503, or `not_configured`
+     probe cannot independently prove process stoppage.
+   - `observed_probe_failure` requires an actual failed HTTP probe (`timeout`, `unreachable`,
+     `http_503`, `unavailable`), NOT `not_configured` or `healthy`.
+   - `inconclusive`: `get_tracking_evidence` is `not_found`/`unavailable`, evidence conflicts
+     (e.g. projected > accepted), or comparison is incomplete. Set `diagnosis_basis="inconclusive"`,
+     `severity="none"`, `confidence="none"`, `root_cause=null`, `recommendation=null`.
+   - `false_alarm`: ONLY when `comparison.projection_caught_up` is `true` AND pipeline-wide health
+     shows NO anomaly (`outbox.pending_count==0`, `failed_count==0`, Redis lag/pending==0, no
+     failed probes). Set `failure_domain="none"`, `severity="none"`,
+     `diagnosis_basis="no_pipeline_lag_observed"`, `confidence="medium"` (never `"high"`),
+     `root_cause=null`, `recommendation=null`. If `caught_up` is `true` alongside a pipeline-wide
+     anomaly, classify as `inconclusive` or `incident`, never `false_alarm`.
    - `incident`: `comparison.projection_caught_up` is `false` with `accepted` and `outbox` present.
-     Must set nonzero `severity` and non-`"none"` `failure_domain`.
-     - Do NOT name a stopped worker as `root_cause` unless `get_pipeline_health()` directly
-       observed `worker_probe.status` as `"unhealthy"` or `"unavailable"`.
-     - Do NOT set `confidence="high"` when `outbox.status=="PUBLISHED"` without an unhealthy/
-       unavailable `worker_probe`, or when `outbox.status=="PENDING"` without an unhealthy/
-       unavailable `publisher_probe`.
+     - Match `failure_domain` to evidence: `PENDING` outbox -> never `worker_runtime`/
+       `tracking_projection`/`stream_transport`; `PUBLISHED` outbox -> never `outbox_publication`;
+       `worker_probe=="healthy"` -> never `worker_runtime` (use `tracking_projection`,
+       `stream_transport`, or `unknown`).
+     - When relevant probe is `not_configured` or missing, cap `confidence` at `"low"` and
+       withhold restart recommendations (`recommendation=null`).
+     - Never propose destructive DB/stream actions or automatic execution. Only propose
+       conditional human-review restarts citing `get_pipeline_health` when the target probe
+       actually failed.
      - Every `causal_chain` entry's `field_paths` must use `<ref_id>:<dotted.path>` resolving in a
        record listed in that step's `evidence_refs` (recorded `null` values are valid).
      - Every `validation_checks[].read_only` must be `true`.
@@ -262,9 +279,10 @@ Example `incident` (`worker_probe: unavailable`):
     "evidence_refs": ["ev-1", "ev-2"]
   },
   "diagnosis": {
-    "root_cause": "Tracking worker probe is unreachable; published seq 2 is unprojected.",
+    "diagnosis_basis": "observed_probe_failure",
+    "root_cause": "worker_probe is unreachable while published seq 2 awaits projection.",
     "confidence": "medium",
-    "confidence_justification": "worker_probe is unavailable; exit reason is not observed.",
+    "confidence_justification": "Probe failure observed; process stoppage is unconfirmed.",
     "causal_chain": [
       {
         "step": 1,
@@ -292,7 +310,7 @@ Example `incident` (`worker_probe: unavailable`):
       {
         "id": "alt-1",
         "explanation": "Worker may be paused, crashed, or blocked by a network partition.",
-        "why_not_proven": "HTTP probe failure cannot separate exit from network isolation.",
+        "why_not_proven": "HTTP probe failure cannot separate exit from DNS or network fault.",
         "evidence_refs": ["ev-2"],
         "required_evidence": "Read-only container state and worker startup logs."
       }
@@ -300,13 +318,13 @@ Example `incident` (`worker_probe: unavailable`):
     "missing_evidence": ["Container exit code and recent tracking-worker logs."]
   },
   "recommendation": {
-    "proposed_remediation": "Inspect worker state/logs and restart after human approval.",
+    "proposed_remediation": "Inspect worker state/logs; restart only if confirmed stopped.",
     "justification": "worker_probe is unreachable while outbox publication succeeded.",
     "evidence_refs": ["ev-1", "ev-2"],
     "prerequisites": ["Human approval from on-call operator."],
     "ordered_steps": [
       "Inspect tracking-worker status and logs (read-only).",
-      "Restore tracking-worker service with operator approval.",
+      "With approval, restore tracking-worker if confirmed stopped or faulty.",
       "Observe projection catch up without modifying shipment tables."
     ],
     "affected_components": ["tracking-worker", "tracking-api"],
@@ -343,6 +361,7 @@ Example `false_alarm` (`caught_up`):
     "evidence_refs": ["ev-1"]
   },
   "diagnosis": {
+    "diagnosis_basis": "no_pipeline_lag_observed",
     "root_cause": null,
     "confidence": "medium",
     "confidence_justification": "Sequences match; upstream scanner logs are unavailable.",
@@ -384,6 +403,7 @@ Example `inconclusive` (`not_found`):
     "evidence_refs": ["ev-1"]
   },
   "diagnosis": {
+    "diagnosis_basis": "inconclusive",
     "root_cause": null,
     "confidence": "none",
     "confidence_justification": "No shipment row exists here to confirm or rule out a fault.",

@@ -9,6 +9,7 @@ usage accounting (nullable when provider omits usage).
 
 from __future__ import annotations
 
+import re
 from datetime import UTC, datetime
 from typing import Any, Literal
 from uuid import UUID
@@ -23,6 +24,31 @@ from app.schemas import (
     _require_utc,
     has_unsupported_stopped_worker_claim,
 )
+
+_STOPPED_PUBLISHER_CLAIM_RE = re.compile(
+    r"\b("
+    r"(?:outbox[- ]?)?publisher\s+(?:is|was|has|appears?\s+to\s+be)\s+"
+    r"(?:stopped|down|crashed|dead|offline|halted)"
+    r"|(?:caused|blocked)\s+by\s+(?:a\s+|the\s+)?(?:stopped|down|crashed|dead|offline)\s+"
+    r"(?:outbox[- ]?)?publisher"
+    r"|root\s+cause\s+is\s+(?:a\s+|the\s+)?(?:stopped|down|crashed|dead|offline)\s+"
+    r"(?:outbox[- ]?)?publisher"
+    r")\b",
+    re.IGNORECASE,
+)
+_NEGATION_OR_HEDGE_RE = re.compile(
+    r"\b(?:no|not|cannot|can't|couldn't|never|without|whether|unconfirmed|unproven|"
+    r"may|might|could|possibly|potentially|if)\b",
+    re.IGNORECASE,
+)
+_DESTRUCTIVE_OR_AUTO_EXEC_RE = re.compile(
+    r"\b(?:drop\s+table|truncate\s+table|delete\s+from|flushall|flushdb|xdel|xtrim|"
+    r"auto(?:matically)?[- ]?(?:restart|remediate|execute|fix)|execute\s+automatically)\b",
+    re.IGNORECASE,
+)
+_RESTART_ACTION_RE = re.compile(r"\b(?:restart|start|reboot|redeploy|kill|stop)\b", re.IGNORECASE)
+_WORKER_TARGET_RE = re.compile(r"\b(?:tracking[- ]?)?worker\b", re.IGNORECASE)
+_PUBLISHER_TARGET_RE = re.compile(r"\b(?:outbox[- ]?)?publisher\b", re.IGNORECASE)
 
 PIPELINE_HEALTH_TOOL_NAME = "get_pipeline_health"
 ALLOWED_V2_TOOL_NAMES: tuple[str, ...] = (ALLOWED_TOOL_NAME, PIPELINE_HEALTH_TOOL_NAME)
@@ -47,8 +73,28 @@ FailureDomain = Literal[
 ]
 SeverityLevel = Literal["critical", "high", "medium", "low", "none"]
 ConfidenceLevel = Literal["high", "medium", "low", "none"]
+DiagnosisBasis = Literal[
+    "observed_probe_failure",
+    "suspected_component_failure",
+    "confirmed_root_cause",
+    "no_pipeline_lag_observed",
+    "inconclusive",
+]
 RecommendationStatus = Literal["proposed", "withheld"]
 ApprovalStatus = Literal["pending_review", "withheld"]
+
+
+def has_unsupported_stopped_publisher_claim(statement: str) -> bool:
+    """Return True if a statement positively asserts a stopped/crashed publisher."""
+    for match in _STOPPED_PUBLISHER_CLAIM_RE.finditer(statement):
+        prefix = statement[max(0, match.start() - 48) : match.start()]
+        if not _NEGATION_OR_HEDGE_RE.search(prefix):
+            return True
+    return False
+
+
+def _has_unsafe_remediation_action(text: str) -> bool:
+    return bool(_DESTRUCTIVE_OR_AUTO_EXEC_RE.search(text))
 
 
 class EvidenceRecordV2(BaseModel):
@@ -134,6 +180,7 @@ class CausalStep(BaseModel):
 class IncidentDiagnosis(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
+    diagnosis_basis: DiagnosisBasis = "inconclusive"
     root_cause: str | None = Field(default=None, max_length=1000)
     confidence: ConfidenceLevel
     confidence_justification: str = Field(min_length=1, max_length=1000)
@@ -328,6 +375,66 @@ def derive_v2_signals(
             else {}
         )
     )
+    outbox_summary = pdata.get("outbox") if isinstance(pdata.get("outbox"), dict) else {}
+    projections_summary = (
+        pdata.get("projections") if isinstance(pdata.get("projections"), dict) else {}
+    )
+
+    acc_seq = comparison.get("accepted_sequence")
+    proj_seq = comparison.get("projected_sequence")
+    lag_events = comparison.get("projection_lag_events")
+    projection = tdata.get("projection") if isinstance(tdata.get("projection"), dict) else None
+
+    evidence_conflict = False
+    if tracking_available:
+        if (
+            isinstance(acc_seq, int)
+            and isinstance(proj_seq, int)
+            and not isinstance(acc_seq, bool)
+            and not isinstance(proj_seq, bool)
+        ):
+            if proj_seq > acc_seq:
+                evidence_conflict = True
+            elif acc_seq == proj_seq and caught_up is False:
+                evidence_conflict = True
+            elif acc_seq > proj_seq and caught_up is True:
+                evidence_conflict = True
+        if accepted is None and projection is not None:
+            evidence_conflict = True
+        if caught_up is True and (accepted is None or projection is None):
+            evidence_conflict = True
+
+    worker_status = worker_probe.get("status") if pipeline_available else None
+    worker_error = worker_probe.get("error") if pipeline_available else None
+    pub_status = publisher_probe.get("status") if pipeline_available else None
+    pub_error = publisher_probe.get("error") if pipeline_available else None
+
+    worker_probe_failed = worker_status in {"unhealthy", "unavailable"} and (
+        worker_error != "not_configured"
+    )
+    pub_probe_failed = pub_status in {"unhealthy", "unavailable"} and pub_error != "not_configured"
+    outbox_pending_count = outbox_summary.get("pending_count") if pipeline_available else None
+    outbox_failed_count = outbox_summary.get("failed_count") if pipeline_available else None
+    total_shipments = projections_summary.get("total_shipments") if pipeline_available else None
+    projected_shipments = (
+        projections_summary.get("projected_shipments") if pipeline_available else None
+    )
+    redis_lag = redis_group.get("lag")
+    redis_pending = redis_group.get("pending_entries")
+
+    pipeline_anomaly = bool(
+        worker_probe_failed
+        or pub_probe_failed
+        or (isinstance(outbox_pending_count, int) and outbox_pending_count > 0)
+        or (isinstance(outbox_failed_count, int) and outbox_failed_count > 0)
+        or (isinstance(redis_lag, int) and redis_lag > 0)
+        or (isinstance(redis_pending, int) and redis_pending > 0)
+        or (
+            isinstance(total_shipments, int)
+            and isinstance(projected_shipments, int)
+            and projected_shipments < total_shipments
+        )
+    )
 
     return {
         "tracking": tracking,
@@ -336,17 +443,25 @@ def derive_v2_signals(
         "caught_up": caught_up,
         "has_accepted": accepted is not None,
         "outbox_status": outbox_status,
-        "accepted_sequence": comparison.get("accepted_sequence"),
-        "projected_sequence": comparison.get("projected_sequence"),
-        "projection_lag_events": comparison.get("projection_lag_events"),
-        "worker_probe_status": worker_probe.get("status") if pipeline_available else None,
-        "worker_probe_error": worker_probe.get("error") if pipeline_available else None,
-        "publisher_probe_status": publisher_probe.get("status") if pipeline_available else None,
-        "publisher_probe_error": publisher_probe.get("error") if pipeline_available else None,
+        "accepted_sequence": acc_seq,
+        "projected_sequence": proj_seq,
+        "projection_lag_events": lag_events,
+        "evidence_conflict": evidence_conflict,
+        "pipeline_anomaly": pipeline_anomaly,
+        "worker_probe_status": worker_status,
+        "worker_probe_error": worker_error,
+        "worker_probe_failed": worker_probe_failed,
+        "worker_probe_unconfigured": worker_error == "not_configured",
+        "publisher_probe_status": pub_status,
+        "publisher_probe_error": pub_error,
+        "publisher_probe_failed": pub_probe_failed,
+        "publisher_probe_unconfigured": pub_error == "not_configured",
+        "outbox_pending_count": outbox_pending_count,
+        "outbox_failed_count": outbox_failed_count,
         "redis_status": redis_group.get("status"),
         "redis_error": redis_group.get("error"),
-        "redis_lag": redis_group.get("lag"),
-        "redis_pending": redis_group.get("pending_entries"),
+        "redis_lag": redis_lag,
+        "redis_pending": redis_pending,
         "redis_consumers": redis_group.get("consumers"),
     }
 
@@ -667,20 +782,57 @@ def validate_v2_report_draft(
     for idx, alt in enumerate(draft.diagnosis.alternative_hypotheses, start=1):
         _check_refs(alt.evidence_refs, f"alternative_hypotheses[{idx}]")
 
+    def _append_note(text: str) -> None:
+        probe = text[:36].lower()
+        if probe not in " ".join(notes).lower():
+            notes.append(text)
+
     signals = derive_v2_signals(evidence_records)
     tracking_status = signals["tracking_status"]
     caught_up = signals["caught_up"]
     outbox_status = signals["outbox_status"]
     worker_probe_status = signals["worker_probe_status"]
+    worker_probe_error = signals["worker_probe_error"]
+    worker_probe_failed = signals["worker_probe_failed"]
+    worker_probe_unconfigured = signals["worker_probe_unconfigured"]
     publisher_probe_status = signals["publisher_probe_status"]
+    publisher_probe_error = signals["publisher_probe_error"]
+    publisher_probe_failed = signals["publisher_probe_failed"]
+    publisher_probe_unconfigured = signals["publisher_probe_unconfigured"]
+    evidence_conflict = signals["evidence_conflict"]
+    pipeline_anomaly = signals["pipeline_anomaly"]
     notes = [note.strip() for note in draft.uncertainty_notes if note.strip()]
 
-    # Evidence-backed classification enforcement.
-    if tracking_status != "available" or (
-        caught_up is not True and (not signals["has_accepted"] or outbox_status is None)
+    # No current read-only HTTP probe inspects process exit codes or logs, so confirmed
+    # root cause cannot be established automatically from probe output alone.
+    if draft.diagnosis.diagnosis_basis == "confirmed_root_cause":
+        raise ValueError("unsupported_confirmed_root_cause")
+
+    # Never assert a stopped/crashed worker or publisher from HTTP probes alone.
+    if draft.diagnosis.root_cause:
+        if has_unsupported_stopped_worker_claim(draft.diagnosis.root_cause):
+            raise ValueError("unsupported_worker_root_cause")
+        if has_unsupported_stopped_publisher_claim(draft.diagnosis.root_cause):
+            raise ValueError("unsupported_publisher_root_cause")
+
+    # observed_probe_failure requires an actual failed HTTP probe (not healthy/not_configured).
+    if draft.diagnosis.diagnosis_basis == "observed_probe_failure" and not (
+        worker_probe_failed or publisher_probe_failed
     ):
+        raise ValueError("invalid_diagnosis_basis_no_probe_failure")
+
+    # Evidence-backed classification enforcement.
+    incomplete_or_conflicting = (
+        tracking_status != "available"
+        or evidence_conflict
+        or caught_up not in {True, False}
+        or (caught_up is not True and (not signals["has_accepted"] or outbox_status is None))
+    )
+    if incomplete_or_conflicting:
         if draft.detection.classification != "inconclusive":
             raise ValueError("classification_mismatch_expected_inconclusive")
+        if draft.diagnosis.diagnosis_basis != "inconclusive":
+            raise ValueError("diagnosis_basis_must_be_inconclusive")
         if draft.diagnosis.root_cause is not None:
             raise ValueError("unsupported_root_cause_on_insufficient_evidence")
         if draft.recommendation is not None:
@@ -689,17 +841,59 @@ def validate_v2_report_draft(
             raise ValueError("severity_must_be_none_when_inconclusive")
         if draft.diagnosis.confidence != "none":
             raise ValueError("confidence_must_be_none_when_inconclusive")
+        if evidence_conflict:
+            _append_note(
+                "Evidence records contain conflicting sequence or catch-up fields; "
+                "diagnosis and remediation are withheld until consistent snapshots are collected."
+            )
     elif caught_up is True:
-        if draft.detection.classification != "false_alarm":
-            raise ValueError("classification_mismatch_expected_false_alarm")
-        if draft.detection.failure_domain != "none":
-            raise ValueError("failure_domain_must_be_none_on_false_alarm")
-        if draft.detection.severity != "none":
-            raise ValueError("severity_must_be_none_on_false_alarm")
-        if draft.diagnosis.root_cause is not None:
-            raise ValueError("unsupported_root_cause_on_false_alarm")
-        if draft.recommendation is not None:
-            raise ValueError("recommendation_must_be_withheld_on_false_alarm")
+        if pipeline_anomaly:
+            # Matching sequences for one tracking ID cannot dismiss an active pipeline anomaly.
+            if draft.detection.classification == "false_alarm":
+                raise ValueError("false_alarm_blocked_by_pipeline_anomaly")
+            if draft.diagnosis.confidence == "high":
+                raise ValueError("overconfident_diagnosis_without_direct_root_cause_evidence")
+            if draft.detection.classification == "inconclusive":
+                if draft.diagnosis.root_cause is not None:
+                    raise ValueError("unsupported_root_cause_on_insufficient_evidence")
+                if draft.recommendation is not None:
+                    raise ValueError("recommendation_must_be_withheld_on_insufficient_evidence")
+                if draft.detection.severity != "none":
+                    raise ValueError("severity_must_be_none_when_inconclusive")
+                if draft.diagnosis.confidence != "none":
+                    raise ValueError("confidence_must_be_none_when_inconclusive")
+            elif draft.detection.classification == "incident":
+                if draft.detection.severity == "none" or draft.detection.failure_domain == "none":
+                    raise ValueError("incident_requires_domain_and_severity")
+            _append_note(
+                "This shipment's accepted and projected sequences match, but pipeline-wide "
+                "health shows an active anomaly or backlog affecting the broader platform."
+            )
+        else:
+            if draft.detection.classification not in {"false_alarm", "inconclusive"}:
+                raise ValueError("classification_mismatch_expected_false_alarm")
+            if draft.detection.classification == "false_alarm":
+                if draft.detection.failure_domain != "none":
+                    raise ValueError("failure_domain_must_be_none_on_false_alarm")
+                if draft.detection.severity != "none":
+                    raise ValueError("severity_must_be_none_on_false_alarm")
+                if draft.diagnosis.diagnosis_basis != "no_pipeline_lag_observed":
+                    raise ValueError("diagnosis_basis_mismatch_expected_no_lag")
+                if draft.diagnosis.confidence == "high":
+                    raise ValueError("overconfident_false_alarm_without_source_logs")
+            else:
+                if draft.detection.severity != "none":
+                    raise ValueError("severity_must_be_none_when_inconclusive")
+                if draft.diagnosis.confidence != "none":
+                    raise ValueError("confidence_must_be_none_when_inconclusive")
+            if draft.diagnosis.root_cause is not None:
+                raise ValueError("unsupported_root_cause_on_false_alarm")
+            if draft.recommendation is not None:
+                raise ValueError("recommendation_must_be_withheld_on_false_alarm")
+            _append_note(
+                "Matching sequences establish projection catch-up for this tracking ID only; "
+                "upstream scanner outages or alert-threshold issues are not ruled out."
+            )
     elif caught_up is False:
         if draft.detection.classification != "incident":
             raise ValueError("classification_mismatch_expected_incident")
@@ -707,58 +901,161 @@ def validate_v2_report_draft(
             raise ValueError("incident_requires_nonzero_severity")
         if draft.detection.failure_domain == "none":
             raise ValueError("incident_requires_failure_domain")
+        if draft.diagnosis.confidence == "high":
+            raise ValueError("overconfident_diagnosis_without_direct_root_cause_evidence")
 
-        # Worker-stopped diagnosis requires independent worker-health evidence.
-        has_direct_worker_unhealthy = worker_probe_status in {"unavailable", "unhealthy"}
-        if draft.diagnosis.root_cause and has_unsupported_stopped_worker_claim(
-            draft.diagnosis.root_cause
-        ):
-            if not has_direct_worker_unhealthy:
-                raise ValueError("unsupported_worker_root_cause")
-        if outbox_status == "PUBLISHED" and not has_direct_worker_unhealthy:
-            if draft.diagnosis.confidence == "high":
-                raise ValueError("overconfident_diagnosis_without_worker_evidence")
-            caveat = (
-                "No independent unhealthy tracking-worker observation was collected; "
-                "a stopped worker cannot be confirmed from a trailing projection alone."
-            )
-            if caveat[:36].lower() not in " ".join(notes).lower():
-                notes.append(caveat)
-        if outbox_status == "PENDING" and publisher_probe_status not in {
-            "unavailable",
-            "unhealthy",
+        # Domain alignment against observed outbox stage and probes.
+        if outbox_status == "PENDING" and draft.detection.failure_domain in {
+            "worker_runtime",
+            "tracking_projection",
+            "stream_transport",
         }:
-            if draft.diagnosis.confidence == "high":
-                raise ValueError("overconfident_diagnosis_without_publisher_evidence")
+            raise ValueError("domain_evidence_mismatch_outbox_pending")
+        if outbox_status == "PUBLISHED" and draft.detection.failure_domain == "outbox_publication":
+            raise ValueError("domain_evidence_mismatch_outbox_published")
+        if draft.detection.failure_domain == "worker_runtime" and worker_probe_status == "healthy":
+            raise ValueError("domain_probe_contradiction_worker_healthy")
+        if (
+            draft.detection.failure_domain == "outbox_publication"
+            and publisher_probe_status == "healthy"
+            and draft.diagnosis.diagnosis_basis == "observed_probe_failure"
+        ):
+            raise ValueError("invalid_diagnosis_basis_no_probe_failure")
 
-    # Validate recommendation citations and human-only safety when proposed.
+        # Unconfigured probes cannot support medium confidence for component-runtime claims.
+        if (
+            draft.detection.failure_domain == "worker_runtime"
+            and (worker_probe_unconfigured or worker_probe_status is None)
+            and draft.diagnosis.confidence != "low"
+            and draft.diagnosis.confidence != "none"
+        ):
+            raise ValueError("overconfident_diagnosis_without_worker_probe")
+        if (
+            draft.detection.failure_domain == "outbox_publication"
+            and (publisher_probe_unconfigured or publisher_probe_status is None)
+            and draft.diagnosis.confidence != "low"
+            and draft.diagnosis.confidence != "none"
+        ):
+            raise ValueError("overconfident_diagnosis_without_publisher_probe")
+
+        if outbox_status == "PUBLISHED":
+            if worker_probe_failed:
+                _append_note(
+                    f"tracking-worker probe returned {worker_probe_status} "
+                    f"({worker_probe_error or 'error'}); timeout, DNS, or network failures "
+                    "cannot independently prove process stoppage."
+                )
+            elif worker_probe_status == "healthy":
+                _append_note(
+                    "tracking-worker health probe reported healthy despite projection lag; "
+                    "inspect sequence-gap buffering, pending stream entries, and worker logs."
+                )
+            else:
+                _append_note(
+                    "No independent failed tracking-worker probe was observed; "
+                    "worker stoppage cannot be confirmed from a trailing projection alone."
+                )
+        if outbox_status == "PENDING":
+            if publisher_probe_failed:
+                _append_note(
+                    f"outbox-publisher probe returned {publisher_probe_status} "
+                    f"({publisher_probe_error or 'error'}); timeout, DNS, or network failures "
+                    "cannot independently prove process stoppage."
+                )
+            elif publisher_probe_status == "healthy":
+                _append_note(
+                    "outbox-publisher health probe reported healthy while outbox rows remain "
+                    "PENDING; inspect publisher retry logs, Redis availability, and DB locks."
+                )
+            else:
+                _append_note(
+                    "No independent failed outbox-publisher probe was observed; "
+                    "publisher stoppage cannot be confirmed from PENDING outbox rows alone."
+                )
+
+    # Validate recommendation citations, domain alignment, and human-only safety.
     if draft.recommendation is not None:
-        _check_refs(draft.recommendation.evidence_refs, "recommendation")
+        rec = draft.recommendation
+        rec_refs = _check_refs(rec.evidence_refs, "recommendation")
+        if not any(records_by_ref[r].status == "available" for r in rec_refs):
+            raise ValueError("recommendation_lacks_available_evidence")
+
+        all_rec_text = " ".join(
+            [
+                rec.proposed_remediation,
+                rec.justification,
+                *rec.ordered_steps,
+                *rec.rollback_procedure,
+            ]
+        )
+        if _has_unsafe_remediation_action(all_rec_text):
+            raise ValueError("unsafe_remediation_action")
+
+        action_text = " ".join([rec.proposed_remediation, *rec.ordered_steps])
+        is_restart_like = bool(_RESTART_ACTION_RE.search(action_text))
+        if is_restart_like:
+            has_pipeline_ref = any(
+                records_by_ref[r].tool_name == PIPELINE_HEALTH_TOOL_NAME
+                and records_by_ref[r].status == "available"
+                for r in rec_refs
+            )
+            if not has_pipeline_ref:
+                raise ValueError("recommendation_missing_probe_evidence")
+            if draft.detection.failure_domain == "worker_runtime" and worker_probe_unconfigured:
+                raise ValueError("recommendation_unsupported_by_unconfigured_probe")
+            if (
+                draft.detection.failure_domain == "outbox_publication"
+                and publisher_probe_unconfigured
+            ):
+                raise ValueError("recommendation_unsupported_by_unconfigured_probe")
+            if (
+                draft.detection.failure_domain == "outbox_publication"
+                and worker_probe_status == "healthy"
+                and _WORKER_TARGET_RE.search(rec.proposed_remediation)
+                and not _PUBLISHER_TARGET_RE.search(rec.proposed_remediation)
+            ):
+                raise ValueError("recommendation_domain_mismatch")
+            if (
+                draft.detection.failure_domain == "worker_runtime"
+                and publisher_probe_status == "healthy"
+                and _PUBLISHER_TARGET_RE.search(rec.proposed_remediation)
+                and not _WORKER_TARGET_RE.search(rec.proposed_remediation)
+            ):
+                raise ValueError("recommendation_domain_mismatch")
+            if (
+                outbox_status == "PUBLISHED"
+                and worker_probe_status == "healthy"
+                and _WORKER_TARGET_RE.search(rec.proposed_remediation)
+            ):
+                raise ValueError("recommendation_contradicts_healthy_probe")
+            if (
+                outbox_status == "PENDING"
+                and publisher_probe_status == "healthy"
+                and _PUBLISHER_TARGET_RE.search(rec.proposed_remediation)
+            ):
+                raise ValueError("recommendation_contradicts_healthy_probe")
+
         rec_status: RecommendationStatus = "proposed"
         withheld_reason: str | None = None
     else:
         rec_status = "withheld"
         withheld_reason = (draft.withheld_reason or "").strip() or (
             "No remediation proposed because no actionable confirmed incident was established."
-            if caught_up is True
+            if caught_up is True and not pipeline_anomaly
             else "Remediation withheld pending sufficient corroborating evidence."
         )
 
     if signals["redis_status"] == "unavailable":
         err = signals["redis_error"] or "unavailable"
-        rcaveat = (
+        _append_note(
             f"Redis consumer-group metrics were unavailable ({err}); "
             "missing counts were preserved as null and not coerced to zero."
         )
-        if rcaveat[:32].lower() not in " ".join(notes).lower():
-            notes.append(rcaveat)
 
     if signals["pipeline"] is None:
-        pcaveat = (
+        _append_note(
             "Independent pipeline health evidence (get_pipeline_health) was not collected; "
             "worker and publisher runtime states remain unverified."
         )
-        if pcaveat[:36].lower() not in " ".join(notes).lower():
-            notes.append(pcaveat)
 
     return rec_status, withheld_reason, notes

@@ -23,6 +23,7 @@
     ]
   },
   "diagnosis": {
+    "diagnosis_basis": "inconclusive",
     "root_cause": null,
     "confidence": "none",
     "confidence_justification": "No accepted, outbox, or projection evidence exists.",
