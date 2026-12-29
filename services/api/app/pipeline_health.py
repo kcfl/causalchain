@@ -328,7 +328,7 @@ class PipelineHealthRepository:
             return ComponentProbeEvidence(status="unavailable", error="not_configured")
         started = time.monotonic()
         try:
-            code, _ready_body = await asyncio.wait_for(
+            code, ready_body = await asyncio.wait_for(
                 asyncio.to_thread(self._http_getter, f"{base_url}/health/ready", self._timeout),
                 timeout=self._timeout + 0.5,
             )
@@ -348,7 +348,7 @@ class PipelineHealthRepository:
         if code == 503:
             probe_status: ProbeStatus = "unhealthy"
             probe_err: ProbeError | None = "http_503"
-        elif code == 200:
+        elif code == 200 and ready_body.get("status") == "ready":
             probe_status = "healthy"
             probe_err = None
         else:

@@ -222,6 +222,28 @@ describe('formatOutcomeLabel', () => {
 });
 
 describe('runInvestigation', () => {
+  it('binds the report to both the requested tracking ID and API version', async () => {
+    vi.stubGlobal('fetch', vi.fn()
+      .mockResolvedValueOnce(Response.json(workerUnreachableFixture))
+      .mockResolvedValueOnce(Response.json(makeReportFixture()))
+      .mockResolvedValueOnce(Response.json(workerUnreachableFixture)));
+    const rejected = { ok: false, kind: 'invalid_response' };
+    expect(await runInvestigationV2('CC-OTHER')).toMatchObject(rejected);
+    expect(await runInvestigationV2('CC-EVID-001')).toMatchObject(rejected);
+    expect(await runInvestigation(workerUnreachableFixture.tracking_id)).toMatchObject(rejected);
+  });
+
+  it('rejects non-incident proposals and incidents with no causal chain', () => {
+    for (const classification of ['false_alarm', 'inconclusive']) {
+      const invalid = structuredClone(workerUnreachableFixture);
+      invalid.detection.classification = classification;
+      expect(parseInvestigationReport(invalid)).toBeNull();
+    }
+    const empty = structuredClone(workerUnreachableFixture);
+    empty.diagnosis.causal_chain = [];
+    expect(parseInvestigationReport(empty)).toBeNull();
+  });
+
   it('sends only tracking_id and alert summary with STALE_TRACKING type', async () => {
     const fetchMock = vi.fn().mockResolvedValue(
       new Response(JSON.stringify(makeReportFixture()), {

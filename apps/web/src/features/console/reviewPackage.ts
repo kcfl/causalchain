@@ -28,6 +28,7 @@ import {
   createPendingReviewDecision,
   formatReviewDecisionLabel,
   isApprovalAllowed,
+  isValidReviewDecision,
   type LocalReviewDecision,
 } from './reviewDecision';
 
@@ -329,6 +330,9 @@ export function buildReviewPackage(
     );
   }
 
+  if (reviewDecision && !isValidReviewDecision(reviewDecision)) {
+    throw new Error('Cannot export an incomplete review decision.');
+  }
   const isV2 = isInvestigationReportV2(report);
   const canApproveRecommendation = isApprovalAllowed({
     schemaVersion: report.schema_version,

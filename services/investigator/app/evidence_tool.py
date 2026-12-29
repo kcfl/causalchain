@@ -52,12 +52,24 @@ def _validate_evidence_payload(payload: object, expected_tracking_id: str) -> da
         return None
     if not isinstance(payload.get("comparison"), dict):
         return None
+    accepted = payload["accepted"]
+    if accepted is not None:
+        if not isinstance(accepted, dict):
+            return None
+        outbox = accepted.get("outbox")
+        if outbox is not None and (
+            not isinstance(outbox, dict)
+            or outbox.get("status") not in ("PENDING", "PUBLISHED", "FAILED")
+        ):
+            return None
+    if payload["projection"] is not None and not isinstance(payload["projection"], dict):
+        return None
     redis_group = payload.get("redis_consumer_group")
     if not isinstance(redis_group, dict):
         return None
     if redis_group.get("scope") != "consumer_group_wide":
         return None
-    if redis_group.get("status") not in {"available", "unavailable"}:
+    if redis_group.get("status") not in ("available", "unavailable"):
         return None
     return observed
 
@@ -72,7 +84,7 @@ _REQUIRED_PIPELINE_HEALTH_KEYS = frozenset(
         "publisher_probe",
     }
 )
-_PROBE_STATUSES = frozenset({"healthy", "unhealthy", "unavailable"})
+_PROBE_STATUSES = ("healthy", "unhealthy", "unavailable")
 
 
 def _validate_pipeline_health_payload(payload: object) -> datetime | None:
@@ -83,16 +95,21 @@ def _validate_pipeline_health_payload(payload: object) -> datetime | None:
     observed = _parse_utc_iso(payload.get("observed_at"))
     if observed is None:
         return None
-    if not isinstance(payload.get("outbox"), dict):
-        return None
-    if not isinstance(payload.get("projections"), dict):
-        return None
+    for key, counts in (
+        ("outbox", ("pending_count", "failed_count")),
+        ("projections", ("total_shipments", "projected_shipments")),
+    ):
+        section = payload.get(key)
+        if not isinstance(section, dict) or any(
+            type(section.get(name)) is not int or section[name] < 0 for name in counts
+        ):
+            return None
     redis_group = payload.get("redis_consumer_group")
     if not isinstance(redis_group, dict):
         return None
     if redis_group.get("scope") != "consumer_group_wide":
         return None
-    if redis_group.get("status") not in {"available", "unavailable"}:
+    if redis_group.get("status") not in ("available", "unavailable"):
         return None
     for key in ("worker_probe", "publisher_probe"):
         probe = payload.get(key)
@@ -101,20 +118,18 @@ def _validate_pipeline_health_payload(payload: object) -> datetime | None:
     return observed
 
 
-def _read_sanitized_error(response: httpx.Response) -> tuple[str | None, str | None]:
+def _upstream_error_code(response: httpx.Response) -> str:
+    # Keep only documented API codes. Upstream detail text must never enter a model request.
     try:
         body = response.json()
     except ValueError:
-        return None, None
-    if not isinstance(body, dict):
-        return None, None
-    raw_code = body.get("error_code")
-    raw_detail = body.get("detail")
-    code = raw_code[:64] if isinstance(raw_code, str) and raw_code.strip() else None
-    detail = (
-        raw_detail.strip()[:200] if isinstance(raw_detail, str) and raw_detail.strip() else None
-    )
-    return code, detail
+        body = None
+    code = body.get("error_code") if isinstance(body, dict) else None
+    if response.status_code == 503 and code in ("DATABASE_UNAVAILABLE", "DATABASE_TIMEOUT"):
+        return code
+    if response.status_code == 422 and code == "INVALID_INPUT":
+        return code
+    return f"HTTP_{response.status_code}"
 
 
 class TrackingEvidenceTool:
@@ -256,7 +271,6 @@ class TrackingEvidenceTool:
                 duration_ms,
             )
 
-        err_code, err_detail = _read_sanitized_error(response)
         if response.status_code == 404:
             return (
                 EvidenceRecord(
@@ -267,8 +281,8 @@ class TrackingEvidenceTool:
                     http_status=404,
                     observed_at=collected_at,
                     collected_at=collected_at,
-                    error_code=err_code or "NOT_FOUND",
-                    error_detail=err_detail or "Shipment not found.",
+                    error_code="NOT_FOUND",
+                    error_detail="Shipment not found.",
                     data=None,
                 ),
                 duration_ms,
@@ -283,8 +297,8 @@ class TrackingEvidenceTool:
                 http_status=response.status_code,
                 observed_at=collected_at,
                 collected_at=collected_at,
-                error_code=err_code or f"HTTP_{response.status_code}",
-                error_detail=err_detail or "Tracking evidence is temporarily unavailable.",
+                error_code=_upstream_error_code(response),
+                error_detail="Tracking evidence is temporarily unavailable.",
                 data=None,
             ),
             duration_ms,
@@ -404,7 +418,6 @@ class TrackingEvidenceTool:
                 duration_ms,
             )
 
-        err_code, err_detail = _read_sanitized_error(response)
         return (
             EvidenceRecordV2(
                 ref_id=ref_id,
@@ -415,8 +428,8 @@ class TrackingEvidenceTool:
                 http_status=response.status_code,
                 observed_at=collected_at,
                 collected_at=collected_at,
-                error_code=err_code or f"HTTP_{response.status_code}",
-                error_detail=err_detail or "Pipeline health evidence is temporarily unavailable.",
+                error_code=_upstream_error_code(response),
+                error_detail="Pipeline health evidence is temporarily unavailable.",
                 data=None,
             ),
             duration_ms,

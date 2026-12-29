@@ -508,7 +508,7 @@ export function HumanReviewGate({
   };
 
   const handleReset = () => {
-    onSaveDecision({
+    const saved = onSaveDecision({
       decision: 'pending',
       comment: '',
       decidedAt: null,
@@ -520,7 +520,11 @@ export function HumanReviewGate({
     setComment('');
     setPendingConfirm(false);
     setValidationError(null);
-    setStorageNotice('Decision reset to pending review (local-only).');
+    setStorageNotice(
+      saved
+        ? 'Decision reset to pending review (local-only).'
+        : 'Reset for this view only. The saved decision may reappear after a reload.',
+    );
   };
 
   const options: { value: ReviewDecisionStatus; label: string; hint: string; blocked?: boolean }[] = [

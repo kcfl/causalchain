@@ -173,6 +173,28 @@ async def test_pipeline_health_endpoint_200_503_and_openapi() -> None:
     assert "Traceback" not in r_down.text
 
 
+@pytest.mark.parametrize("body", [{}, {"status": "not_ready"}, {"status": "alive"}])
+async def test_probe_requires_explicit_ready_body(body: dict[str, str]) -> None:
+    deps, _ = _make_deps(
+        outbox_row={"pending_count": 0, "failed_count": 0, "oldest_pending_age_seconds": None},
+        proj_row={"total_shipments": 0, "projected_shipments": 0, "latest_projected_at": None},
+        redis_none=True,
+    )
+    repo = PipelineHealthRepository(
+        deps,  # type: ignore[arg-type]
+        timeout_seconds=1.0,
+        stream_name="causalchain:shipments:v1",
+        consumer_group="tracking-projector-v1",
+        worker_health_url="http://worker:9102",
+        publisher_health_url="http://publisher:9101",
+        http_getter=lambda *_: (200, body),
+    )
+    health = await repo.get_health()
+    for probe in (health.worker_probe, health.publisher_probe):
+        assert probe.http_status == 200
+        assert probe.status == "unavailable"
+
+
 async def test_pipeline_health_repository_healthy_full_evidence() -> None:
     t_proj = datetime(2026, 12, 28, 9, 59, 0, tzinfo=UTC)
     t_pub = datetime(2026, 12, 28, 9, 58, 50, tzinfo=UTC)

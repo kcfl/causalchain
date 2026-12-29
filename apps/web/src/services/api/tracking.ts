@@ -260,7 +260,7 @@ export async function fetchTracking(
 
     if (response.status === 200) {
       const data = parsedJson ? parseTrackingResponse(payload) : null;
-      if (!data) {
+      if (!data || data.tracking_id !== validation.value) {
         return {
           ok: false,
           kind: 'invalid_response',
@@ -273,7 +273,11 @@ export async function fetchTracking(
     }
 
     if (response.status === 202) {
-      if (!parsedJson || !isTrackingProcessingResponse(payload)) {
+      if (
+        !parsedJson ||
+        !isTrackingProcessingResponse(payload) ||
+        payload.tracking_id !== validation.value
+      ) {
         return {
           ok: false,
           kind: 'invalid_response',

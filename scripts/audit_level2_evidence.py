@@ -18,21 +18,23 @@ import glob
 import json
 import re
 import sys
+from datetime import datetime
 from pathlib import Path
 from typing import Any
+
+from pydantic import ValidationError
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 INVESTIGATOR_DIR = REPO_ROOT / "services" / "investigator"
 if str(INVESTIGATOR_DIR) not in sys.path:
     sys.path.insert(0, str(INVESTIGATOR_DIR))
 
-from app.schemas_v2 import (
+from app.schemas_v2 import (  # noqa: E402
     InvestigationReportV2,
     ModelReportDraftV2,
     _resolve_field_path_v2,
     validate_v2_report_draft,
 )
-from pydantic import ValidationError
 
 _SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("nvidia_api_key", re.compile(r"\bnvapi-[A-Za-z0-9_-]{8,}")),
@@ -71,7 +73,7 @@ def _sum_or_none(values: list[int | None]) -> int | None:
 
 
 def _check_decision_object(
-    decision_obj: dict[str, Any], report: InvestigationReportV2
+    decision_obj: dict[str, Any], report: InvestigationReportV2, *, embedded: bool = False
 ) -> list[str]:
     errors: list[str] = []
     decision = decision_obj.get("decision")
@@ -79,21 +81,87 @@ def _check_decision_object(
     persistence = decision_obj.get("persistence")
     if persistence != "local_only":
         errors.append("decision_persistence_not_local_only")
-    if decision not in {"pending", "approved", "rejected", "revision_requested"}:
+    if decision not in ("pending", "approved", "rejected", "revision_requested"):
         errors.append("decision_invalid_status")
     if decision == "approved" and (
         report.recommendation_status != "proposed" or report.recommendation is None
     ):
         errors.append("decision_approved_on_withheld_or_missing_recommendation")
-    if decision in {"rejected", "revision_requested"} and (
+    if decision in ("rejected", "revision_requested") and (
         not isinstance(comment, str) or not comment.strip()
     ):
         errors.append("decision_missing_required_comment")
-    if decision_obj.get("trackingId") not in {None, report.tracking_id}:
+    if embedded:
+        decided_at = decision_obj.get("decidedAt")
+        if not isinstance(comment, str):
+            errors.append("decision_invalid_comment")
+        if decision == "pending":
+            if decided_at is not None or "decidedAt" not in decision_obj:
+                errors.append("decision_invalid_timestamp")
+        else:
+            try:
+                timestamp = datetime.fromisoformat(decided_at)
+            except (TypeError, ValueError):
+                errors.append("decision_invalid_timestamp")
+            else:
+                if timestamp.tzinfo is None:
+                    errors.append("decision_invalid_timestamp")
+    if (embedded or "trackingId" in decision_obj) and decision_obj.get(
+        "trackingId"
+    ) != report.tracking_id:
         errors.append("decision_tracking_id_mismatch")
-    if decision_obj.get("investigationId") not in {None, str(report.investigation_id)}:
+    if (embedded or "investigationId" in decision_obj) and decision_obj.get(
+        "investigationId"
+    ) != str(report.investigation_id):
         errors.append("decision_investigation_id_mismatch")
     return errors
+
+
+def _check_export(export: dict[str, Any], report: InvestigationReportV2) -> list[str]:
+    """Check what the reviewer sees against the validated report in the same file."""
+    raw = export["report"]
+    expected = {
+        key: raw.get(key)
+        for key in (
+            "tracking_id",
+            "investigation_id",
+            "approval_package",
+            "recommendation",
+            "recommendation_status",
+            "withheld_reason",
+            "uncertainty_notes",
+        )
+    }
+    expected.update(
+        export_format="causalchain.approval_package.v1",
+        source_schema_version=report.schema_version,
+        classification_source="v2_report",
+        classification=report.detection.classification,
+        severity=report.detection.severity,
+        failure_domain=report.detection.failure_domain,
+        confidence=report.diagnosis.confidence,
+        diagnosis_basis=report.diagnosis.diagnosis_basis,
+        shipment_id=next(
+            (
+                r.data.get("shipment_id")
+                for r in report.evidence
+                if r.tool_name == "get_tracking_evidence" and r.data
+            ),
+            None,
+        ),
+        usage={
+            key: raw["usage"].get(key)
+            for key in ("prompt_tokens", "completion_tokens", "total_tokens", "tokens_reported")
+        },
+        safety={**raw.get("safety", {}), "approval_records_human_decision_only": True},
+    )
+    # JSON comparison distinguishes a safety flag from numeric 0 or 1.
+    return [
+        f"export_mismatch:{key}"
+        for key, value in expected.items()
+        if key not in export
+        or json.dumps(export[key], sort_keys=True) != json.dumps(value, sort_keys=True)
+    ]
 
 
 def audit_report_file(
@@ -106,14 +174,18 @@ def audit_report_file(
     warnings: list[str] = []
     notes: list[str] = []
 
-    raw_text = json_path.read_text(encoding="utf-8")
+    try:
+        raw_text = json_path.read_text(encoding="utf-8")
+    except (OSError, UnicodeError):
+        return {"file": str(json_path), "ok": False, "errors": ["unreadable_report"], "notes": []}
     errors.extend(_scan_text_hygiene(raw_text, json_path.name))
 
     md_path = json_path.with_suffix(".md")
     if check_sibling_md and md_path.exists():
-        errors.extend(
-            _scan_text_hygiene(md_path.read_text(encoding="utf-8"), md_path.name)
-        )
+        try:
+            errors.extend(_scan_text_hygiene(md_path.read_text(encoding="utf-8"), md_path.name))
+        except (OSError, UnicodeError):
+            errors.append("unreadable_sibling_markdown")
     elif check_sibling_md:
         warnings.append(f"missing_sibling_markdown:{md_path.name}")
 
@@ -127,13 +199,9 @@ def audit_report_file(
             "notes": [],
         }
 
-    embedded_decision = None
-    if (
-        isinstance(payload, dict)
-        and "report" in payload
-        and "review_decision" in payload
-    ):
-        embedded_decision = payload.get("review_decision")
+    export = None
+    if isinstance(payload, dict) and "report" in payload:
+        export = payload
         payload = payload["report"]
 
     # 1. Schema validity
@@ -161,6 +229,12 @@ def audit_report_file(
     # 2. Citation resolution across causal_chain, findings, and timeline
     records_by_ref = {rec.ref_id: rec for rec in report.evidence}
     valid_refs = set(records_by_ref.keys())
+    if len(records_by_ref) != len(report.evidence):
+        errors.append("duplicate_evidence_ref")
+    for rec in report.evidence:
+        if rec.tool_name == "get_tracking_evidence" and rec.status == "available":
+            if not rec.data or rec.data.get("tracking_id") != report.tracking_id:
+                errors.append(f"evidence_tracking_id_mismatch:{rec.ref_id}")
     for label, refs in [
         ("detection", report.detection.evidence_refs),
         ("diagnosis", report.diagnosis.evidence_refs),
@@ -168,6 +242,7 @@ def audit_report_file(
         if not refs or any(r not in valid_refs for r in refs):
             errors.append(f"invalid_refs:{label}")
 
+    finding_citations = []
     for section_name, items in [
         ("causal_chain", report.diagnosis.causal_chain),
         ("findings", report.findings),
@@ -180,7 +255,7 @@ def audit_report_file(
                 continue
             for fp in item.field_paths:
                 try:
-                    _resolve_field_path_v2(
+                    value = _resolve_field_path_v2(
                         fp,
                         cited_refs=cited,
                         records_by_ref=records_by_ref,
@@ -188,6 +263,24 @@ def audit_report_file(
                     )
                 except ValueError as exc:
                     errors.append(str(exc))
+                else:
+                    if section_name == "findings":
+                        finding_citations.append((item.id, fp, value))
+
+    if export is not None:
+        # Browser citation values use JSON.stringify, including quotes around strings.
+        try:
+            displayed = [
+                (row["finding_id"], row["citation"], json.loads(row["value"]))
+                for row in export["evidence_citations"]
+                if row["found"] is True
+            ]
+            if len(displayed) != len(export["evidence_citations"]) or json.dumps(
+                displayed, sort_keys=True
+            ) != json.dumps(finding_citations, sort_keys=True):
+                errors.append("export_mismatch:evidence_citations")
+        except (KeyError, TypeError, ValueError):
+            errors.append("invalid_export_citations")
 
     # 3. Recommendation completeness
     if report.recommendation_status != expected_rec_status:
@@ -244,8 +337,13 @@ def audit_report_file(
     if pkg.status != exp_pkg_status:
         errors.append("approval_package_status_mismatch")
 
-    if isinstance(embedded_decision, dict):
-        errors.extend(_check_decision_object(embedded_decision, report))
+    if export is not None:
+        errors.extend(_check_export(export, report))
+        embedded_decision = export.get("review_decision")
+        if not isinstance(embedded_decision, dict):
+            errors.append("invalid_decision_object")
+        else:
+            errors.extend(_check_decision_object(embedded_decision, report, embedded=True))
     if decision_path is not None:
         try:
             ext_decision = json.loads(decision_path.read_text(encoding="utf-8"))

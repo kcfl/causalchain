@@ -12,6 +12,7 @@ from datetime import UTC, datetime
 from uuid import UUID, uuid4
 
 from fastapi import Depends, FastAPI, Header, Request, status
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import ValidationError
 
@@ -140,6 +141,19 @@ def create_app(
     application.state.settings = cfg
     application.state.db = db_manager
     application.state.repository = repo
+
+    @application.exception_handler(RequestValidationError)
+    async def _handle_validation(_req: Request, exc: RequestValidationError) -> JSONResponse:
+        # Keep validation locations and types without echoing non-JSON inputs or metadata.
+        return JSONResponse(
+            status_code=422,
+            content={
+                "detail": [
+                    {"loc": error["loc"], "type": error["type"], "msg": error["msg"]}
+                    for error in exc.errors()
+                ]
+            },
+        )
 
     @application.exception_handler(NotFoundError)
     async def _handle_not_found(_req: Request, _exc: NotFoundError) -> JSONResponse:

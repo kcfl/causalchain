@@ -30,6 +30,28 @@ from app.models import (
 from app.repository import ShipmentRepository
 
 
+@pytest.mark.parametrize(
+    "metadata",
+    [r'{"nested":["private\u0000value"]}', '{"private":1e999}', r'{"nested":["private\ud800"]}'],
+)
+async def test_invalid_jsonb_metadata_is_rejected_before_storage(metadata: str) -> None:
+    app = create_app(settings=Settings())
+    body = (
+        '{"tracking_id":"CC-BAD","origin_facility":"DEL","destination_facility":"MAA",'
+        '"metadata":' + metadata + "}"
+    )
+    async with AsyncClient(
+        transport=ASGITransport(app=app, raise_app_exceptions=False), base_url="http://test"
+    ) as client:
+        response = await client.post(
+            "/api/v1/shipments",
+            content=body,
+            headers={"Content-Type": "application/json", "Idempotency-Key": "metadata-test"},
+        )
+    assert response.status_code == 422
+    assert "private" not in response.text
+
+
 def test_valid_lifecycle_and_repeated_facility_visits() -> None:
     path = [
         EventType.SHIPMENT_CREATED,

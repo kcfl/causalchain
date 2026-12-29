@@ -98,6 +98,12 @@ describe('tracking API client', () => {
     ).toBeNull();
   });
 
+  it.each([200, 202])('rejects HTTP %i for another shipment', async (status) => {
+    const body = status === 200 ? makeTrackingPayload() : { tracking_id: 'CC-A', status: 'PROCESSING' };
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json(body, { status })));
+    expect(await fetchTracking('CC-OTHER')).toMatchObject({ ok: false, kind: 'invalid_response' });
+  });
+
   it('handles 202 PROCESSING response', async () => {
     vi.stubGlobal(
       'fetch',

@@ -58,6 +58,18 @@ export function decisionRequiresComment(status: ReviewDecisionStatus): boolean {
   return status === 'rejected' || status === 'revision_requested';
 }
 
+export function isValidReviewDecision(entry: LocalReviewDecision): boolean {
+  return (
+    entry.persistence === 'local_only' &&
+    VALID_DECISIONS.has(entry.decision) &&
+    typeof entry.comment === 'string' &&
+    (!decisionRequiresComment(entry.decision) || entry.comment.trim().length > 0) &&
+    (entry.decision === 'pending'
+      ? entry.decidedAt === null
+      : typeof entry.decidedAt === 'string' && Number.isFinite(Date.parse(entry.decidedAt)))
+  );
+}
+
 function readAllStoredDecisions(): Record<string, LocalReviewDecision> {
   try {
     const raw = window.localStorage.getItem(REVIEW_DECISION_STORAGE_KEY);
@@ -91,10 +103,7 @@ export function loadLocalReviewDecision(
   if (
     entry.trackingId !== trackingId ||
     entry.investigationId !== investigationId ||
-    typeof entry.decision !== 'string' ||
-    !VALID_DECISIONS.has(entry.decision) ||
-    typeof entry.comment !== 'string' ||
-    (entry.decidedAt !== null && typeof entry.decidedAt !== 'string')
+    !isValidReviewDecision(entry)
   ) {
     return fallback;
   }
@@ -115,7 +124,10 @@ export function saveLocalReviewDecision(
   record: LocalReviewDecision,
   options?: { allowApproved?: boolean },
 ): boolean {
-  if (options?.allowApproved === false && record.decision === 'approved') {
+  if (
+    !isValidReviewDecision(record) ||
+    (options?.allowApproved === false && record.decision === 'approved')
+  ) {
     return false;
   }
   if (typeof window === 'undefined') return false;
