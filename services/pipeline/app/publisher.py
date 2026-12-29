@@ -137,7 +137,13 @@ def _row_to_stream_event(row: asyncpg.Record, *, replayed: bool = False) -> Stre
 
 
 def compute_backoff_seconds(attempt_index: int, base: float, maximum: float) -> float:
-    return min(base * (2 ** max(0, attempt_index)), maximum)
+    # A prolonged outage can leave a row with thousands of attempts.
+    delay = base
+    for _ in range(attempt_index):
+        if delay >= maximum:
+            return maximum
+        delay *= 2
+    return min(delay, maximum)
 
 
 class OutboxPublisher:

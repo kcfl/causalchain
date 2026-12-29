@@ -316,7 +316,7 @@ export async function fetchTrackingEvidence(
 
     if (response.status === 200) {
       const data = parsedJson ? parseTrackingEvidenceResponse(payload) : null;
-      if (!data) {
+      if (!data || data.tracking_id !== validation.value) {
         return {
           ok: false,
           kind: 'invalid_response',

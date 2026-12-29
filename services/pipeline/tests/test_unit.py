@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta, timezone
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
@@ -13,6 +14,7 @@ from redis.exceptions import TimeoutError as RedisTimeoutError
 from app.config import PipelineSettings
 from app.publisher import compute_backoff_seconds
 from app.streams import StreamEvent, classify_redis_error
+from app.worker import TrackingWorker
 
 
 def test_stream_event_round_trip_preserves_utc_and_ids() -> None:
@@ -85,6 +87,35 @@ def test_compute_backoff_is_bounded() -> None:
     assert compute_backoff_seconds(1, 1.0, 10.0) == 2.0
     assert compute_backoff_seconds(2, 1.0, 10.0) == 4.0
     assert compute_backoff_seconds(10, 1.0, 10.0) == 10.0
+    assert compute_backoff_seconds(1024, 1.0, 30.0) == 30.0
+
+
+@pytest.mark.asyncio
+async def test_recovery_advances_past_failed_and_recently_delivered_entries() -> None:
+    redis = AsyncMock()
+    settings = PipelineSettings(batch_size=1)
+    worker = TrackingWorker(settings, AsyncMock(), redis)
+    redis.xreadgroup.side_effect = [
+        [[b"stream", [(b"1-0", {})]]],  # Malformed. Leave pending for a later retry.
+        [],  # No new entries.
+        [],
+        [],
+        [],
+    ]
+    redis.xautoclaim.side_effect = [
+        [b"8-0", [], []],  # Non-idle entries can produce an empty page with a cursor.
+        [b"0-0", [], []],
+        [b"0-0", [], []],
+    ]
+    for _ in range(3):
+        await worker.process_once(block_ms=1)
+    cursors = [call.kwargs["start_id"] for call in redis.xautoclaim.await_args_list]
+    assert cursors == ["0-0", b"8-0", b"0-0"]
+    reads = [
+        call.kwargs["streams"][settings.stream_name] for call in redis.xreadgroup.await_args_list
+    ]
+    assert reads == ["0", ">", b"1-0", ">", ">"]
+    redis.xack.assert_not_awaited()
 
 
 def test_pipeline_settings_redacts_credentials_and_validates_bounds() -> None:

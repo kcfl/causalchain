@@ -854,6 +854,36 @@ async def test_v2_pipeline_health_tool_handles_invalid_and_unavailable() -> None
     assert rec2.status == "unavailable"
     assert rec2.http_status == 503
     assert rec2.error_code == "DATABASE_UNAVAILABLE"
+    assert "DB down" not in (rec2.error_detail or "")
+
+
+@pytest.mark.parametrize("bad_status", [True, False])
+async def test_evidence_tools_reject_malformed_fields(bad_status: bool) -> None:
+    tracking = _evidence_payload()
+    pipeline = _pipeline_payload()
+    if bad_status:
+        tracking["redis_consumer_group"]["status"] = []
+        pipeline["worker_probe"]["status"] = {}
+    else:
+        tracking["accepted"]["outbox"]["status"] = []
+        pipeline["outbox"]["pending_count"] = False
+    tool = _make_tool(httpx.Response(200, json=tracking), httpx.Response(200, json=pipeline))
+    first, _ = await tool.fetch("CC-L2-001", ref_id="ev-1")
+    second, _ = await tool.fetch_pipeline_health(ref_id="ev-2")
+    for record in (first, second):
+        assert record.status == "unavailable"
+        assert record.error_code == "INVALID_RESPONSE"
+        assert record.data is None
+
+
+async def test_evidence_tool_does_not_forward_arbitrary_error_text() -> None:
+    tool = _make_tool(
+        httpx.Response(503, json={"error_code": "private upstream code", "detail": "private text"})
+    )
+    record, _ = await tool.fetch("CC-L2-001", ref_id="ev-1")
+    assert record.status == "unavailable"
+    assert record.error_code == "HTTP_503"
+    assert "private" not in record.model_dump_json()
 
 
 async def test_v2_worker_timeout_blocks_stopped_worker_and_confirmed_root_cause() -> None:
@@ -1100,6 +1130,41 @@ async def test_v2_publisher_backlog_blocks_stopped_publisher_and_worker_blame() 
                 _make_request()
             )
         assert len(llm.seen_messages) == expected_calls
+
+
+@pytest.mark.parametrize("fault", ["health_unavailable", "event_mismatch", "wrong_lag"])
+async def test_catchup_requires_consistent_tracking_and_pipeline_evidence(fault: str) -> None:
+    payload = _evidence_payload(caught_up=True)
+    health = _pipeline_payload(worker_status="healthy", worker_error=None, projected_shipments=5)
+    if fault == "event_mismatch":
+        payload["projection"]["event_id"] = str(uuid4())
+    if fault == "wrong_lag":
+        payload["comparison"]["projection_lag_events"] = 1
+    tool = _make_tool(
+        httpx.Response(200, json=payload),
+        httpx.Response(503) if fault == "health_unavailable" else httpx.Response(200, json=health),
+    )
+    llm = _ScriptedLLM([_json_reply(_false_alarm_draft())])
+    with pytest.raises(
+        InvalidModelOutputError, match="classification_mismatch_expected_inconclusive"
+    ):
+        await TrackingInvestigatorV2(evidence_tool=tool, llm_clients=[llm]).investigate(
+            _make_request()
+        )
+    assert json.loads(llm.seen_messages[0][4]["content"])["allowed_classifications"] == [
+        "inconclusive"
+    ]
+
+
+async def test_restart_target_checked_in_ordered_steps() -> None:
+    tool = _make_tool(httpx.Response(200, json=_evidence_payload()))
+    draft = _incident_draft()
+    draft["recommendation"]["proposed_remediation"] = "Investigate the tracking-worker."
+    draft["recommendation"]["ordered_steps"] = ["Restart outbox-publisher."]
+    with pytest.raises(InvalidModelOutputError, match="recommendation_domain_mismatch"):
+        await TrackingInvestigatorV2(
+            evidence_tool=tool, llm_clients=[_ScriptedLLM([_json_reply(draft)])]
+        ).investigate(_make_request())
 
 
 async def test_v2_conflicting_evidence_and_false_alarm_blocked_by_anomaly() -> None:

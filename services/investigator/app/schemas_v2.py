@@ -80,7 +80,7 @@ _PUB_CONDITIONAL_PREFIX_RE = re.compile(
 
 def has_contradictory_publication_claim(text: str, outbox_status: str | None) -> bool:
     """Return True when observed-state prose contradicts the recorded outbox.status."""
-    if not text or outbox_status not in {"PENDING", "FAILED", "PUBLISHED"}:
+    if not text or outbox_status not in ("PENDING", "FAILED", "PUBLISHED"):
         return False
     pattern = (
         _CLAIMED_PUBLISHED_RE
@@ -353,7 +353,7 @@ def _resolve_field_path_v2(
     cited_refs: set[str],
     records_by_ref: dict[str, EvidenceRecordV2],
     context: str,
-) -> None:
+) -> Any:
     if (
         not raw_citation
         or raw_citation != raw_citation.strip()
@@ -380,6 +380,7 @@ def _resolve_field_path_v2(
             node = node[int(seg)]
         else:
             raise ValueError(f"nonexistent_field_path:{context}")
+    return node
 
 
 def _latest_record(
@@ -429,34 +430,44 @@ def derive_v2_signals(
     lag_events = comparison.get("projection_lag_events")
     projection = tdata.get("projection") if isinstance(tdata.get("projection"), dict) else None
 
+    # Compare the summary with the actual events before relying on a catch-up flag.
     evidence_conflict = False
-    if tracking_available:
-        if (
-            isinstance(acc_seq, int)
-            and isinstance(proj_seq, int)
-            and not isinstance(acc_seq, bool)
-            and not isinstance(proj_seq, bool)
-        ):
-            if proj_seq > acc_seq:
-                evidence_conflict = True
-            elif acc_seq == proj_seq and caught_up is False:
-                evidence_conflict = True
-            elif acc_seq > proj_seq and caught_up is True:
-                evidence_conflict = True
-        if accepted is None and projection is not None:
-            evidence_conflict = True
-        if caught_up is True and (accepted is None or projection is None):
-            evidence_conflict = True
+    if tracking_available and accepted is None:
+        evidence_conflict = projection is not None or caught_up is True
+    elif tracking_available and accepted is not None:
+        evidence_conflict = (
+            type(acc_seq) is not int
+            or acc_seq < 1
+            or accepted.get("sequence") != acc_seq
+            or type(lag_events) is not int
+        )
+        if not evidence_conflict and projection is None:
+            evidence_conflict = proj_seq is not None or lag_events != acc_seq or caught_up is True
+        elif not evidence_conflict and projection is not None:
+            evidence_conflict = (
+                type(proj_seq) is not int
+                or not 1 <= proj_seq <= acc_seq
+                or projection.get("sequence") != proj_seq
+                or lag_events != acc_seq - proj_seq
+                or caught_up is not (acc_seq == proj_seq)
+                or (
+                    acc_seq == proj_seq
+                    and (
+                        not accepted.get("event_id")
+                        or accepted["event_id"] != projection.get("event_id")
+                    )
+                )
+            )
 
     worker_status = worker_probe.get("status") if pipeline_available else None
     worker_error = worker_probe.get("error") if pipeline_available else None
     pub_status = publisher_probe.get("status") if pipeline_available else None
     pub_error = publisher_probe.get("error") if pipeline_available else None
 
-    worker_probe_failed = worker_status in {"unhealthy", "unavailable"} and (
+    worker_probe_failed = worker_status in ("unhealthy", "unavailable") and (
         worker_error != "not_configured"
     )
-    pub_probe_failed = pub_status in {"unhealthy", "unavailable"} and pub_error != "not_configured"
+    pub_probe_failed = pub_status in ("unhealthy", "unavailable") and pub_error != "not_configured"
     outbox_pending_count = outbox_summary.get("pending_count") if pipeline_available else None
     outbox_failed_count = outbox_summary.get("failed_count") if pipeline_available else None
     total_shipments = projections_summary.get("total_shipments") if pipeline_available else None
@@ -576,10 +587,18 @@ def classify_v2_evidence_eligibility(signals: dict[str, Any]) -> dict[str, Any]:
     incomplete_or_conflicting = (
         signals["tracking_status"] != "available"
         or signals["evidence_conflict"]
-        or signals["caught_up"] not in {True, False}
+        or not isinstance(signals["caught_up"], bool)
+        or (
+            signals["caught_up"] is True
+            and signals["pipeline"] is not None
+            and signals["pipeline"].status != "available"
+        )
         or (
             signals["caught_up"] is not True
-            and (not signals["has_accepted"] or signals["outbox_status"] is None)
+            and (
+                not signals["has_accepted"]
+                or signals["outbox_status"] not in ("PENDING", "PUBLISHED", "FAILED")
+            )
         )
     )
     if incomplete_or_conflicting:
@@ -630,14 +649,12 @@ def build_v2_observed_context(evidence_records: list[EvidenceRecordV2]) -> dict[
                 valid_field_paths.append(f"{rec.ref_id}:{path}")
 
     signals = derive_v2_signals(evidence_records)
+    eligibility = classify_v2_evidence_eligibility(signals)
     if signals["tracking_status"] != "available":
         boundary = "tracking_evidence_unavailable_or_missing"
     elif signals["evidence_conflict"]:
         boundary = "conflicting_evidence"
-    elif signals["caught_up"] not in {True, False} or (
-        signals["caught_up"] is not True
-        and (not signals["has_accepted"] or signals["outbox_status"] is None)
-    ):
+    elif eligibility["branch"] == "incomplete_or_conflicting":
         boundary = "incomplete_evidence"
     elif signals["caught_up"] is True:
         boundary = (
@@ -656,7 +673,7 @@ def build_v2_observed_context(evidence_records: list[EvidenceRecordV2]) -> dict[
 
     excluded_domains: list[str] = []
     if signals["caught_up"] is False:
-        if signals["outbox_status"] == "PENDING":
+        if signals["outbox_status"] in ("PENDING", "FAILED"):
             excluded_domains.extend(["worker_runtime", "tracking_projection", "stream_transport"])
         elif signals["outbox_status"] == "PUBLISHED":
             excluded_domains.append("outbox_publication")
@@ -690,7 +707,6 @@ def build_v2_observed_context(evidence_records: list[EvidenceRecordV2]) -> dict[
                 "never describe this event as pending/awaiting publication."
             )
 
-    eligibility = classify_v2_evidence_eligibility(signals)
     return {
         "server_derived_context": True,
         "observed_boundary": boundary,
@@ -1159,7 +1175,7 @@ def validate_v2_report_draft(
             raise ValueError("overconfident_diagnosis_without_direct_root_cause_evidence")
 
         # Domain alignment against observed outbox stage and probes.
-        if outbox_status == "PENDING" and draft.detection.failure_domain in {
+        if outbox_status in ("PENDING", "FAILED") and draft.detection.failure_domain in {
             "worker_runtime",
             "tracking_projection",
             "stream_transport",
@@ -1231,7 +1247,10 @@ def validate_v2_report_draft(
         raise ValueError("incident_requires_causal_chain")
 
     if signals["tracking_status"] == "available" and not evidence_conflict:
-        observed_texts = [draft.detection.justification]
+        observed_texts = [
+            draft.detection.justification,
+            *(step.observation for step in draft.diagnosis.causal_chain),
+        ]
         if draft.diagnosis.root_cause:
             observed_texts.append(draft.diagnosis.root_cause)
         if draft.recommendation is not None:
@@ -1252,14 +1271,17 @@ def validate_v2_report_draft(
                 rec.justification,
                 *rec.ordered_steps,
                 *rec.rollback_procedure,
+                *rec.prerequisites,
+                *(risk.mitigation for risk in rec.risks_and_mitigations),
+                *(vc.check for vc in rec.validation_checks),
             ]
         )
         if _has_unsafe_remediation_action(all_rec_text):
             raise ValueError("unsafe_remediation_action")
 
-        action_text = " ".join([rec.proposed_remediation, *rec.ordered_steps])
-        is_restart_like = bool(_RESTART_ACTION_RE.search(action_text))
-        if is_restart_like:
+        for action in [rec.proposed_remediation, *rec.ordered_steps]:
+            if not _RESTART_ACTION_RE.search(action):
+                continue
             has_pipeline_ref = any(
                 records_by_ref[r].tool_name == PIPELINE_HEALTH_TOOL_NAME
                 and records_by_ref[r].status == "available"
@@ -1276,28 +1298,18 @@ def validate_v2_report_draft(
                 raise ValueError("recommendation_unsupported_by_unconfigured_probe")
             if (
                 draft.detection.failure_domain == "outbox_publication"
-                and worker_probe_status == "healthy"
-                and _WORKER_TARGET_RE.search(rec.proposed_remediation)
-                and not _PUBLISHER_TARGET_RE.search(rec.proposed_remediation)
+                and _WORKER_TARGET_RE.search(action)
+                and not _PUBLISHER_TARGET_RE.search(action)
             ):
                 raise ValueError("recommendation_domain_mismatch")
             if (
                 draft.detection.failure_domain == "worker_runtime"
-                and publisher_probe_status == "healthy"
-                and _PUBLISHER_TARGET_RE.search(rec.proposed_remediation)
-                and not _WORKER_TARGET_RE.search(rec.proposed_remediation)
+                and _PUBLISHER_TARGET_RE.search(action)
+                and not _WORKER_TARGET_RE.search(action)
             ):
                 raise ValueError("recommendation_domain_mismatch")
-            if (
-                outbox_status == "PUBLISHED"
-                and worker_probe_status == "healthy"
-                and _WORKER_TARGET_RE.search(rec.proposed_remediation)
-            ):
-                raise ValueError("recommendation_contradicts_healthy_probe")
-            if (
-                outbox_status == "PENDING"
-                and publisher_probe_status == "healthy"
-                and _PUBLISHER_TARGET_RE.search(rec.proposed_remediation)
+            if (worker_probe_status == "healthy" and _WORKER_TARGET_RE.search(action)) or (
+                publisher_probe_status == "healthy" and _PUBLISHER_TARGET_RE.search(action)
             ):
                 raise ValueError("recommendation_contradicts_healthy_probe")
 
@@ -1336,6 +1348,10 @@ def validate_v2_report_draft(
         _append_note(
             "Independent pipeline health evidence (get_pipeline_health) was not collected; "
             "worker and publisher runtime states remain unverified."
+        )
+    elif signals["pipeline"].status != "available":
+        _append_note(
+            "The pipeline health lookup failed. Worker and publisher health remain unverified."
         )
 
     return rec_status, withheld_reason, notes

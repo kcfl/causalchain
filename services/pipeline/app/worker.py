@@ -80,7 +80,8 @@ class TrackingWorker:
         self.latency_max_ms: float | None = None
         self.last_projected_at: datetime | None = None
         self.last_error_category: str | None = None
-        self._own_pending_drained = False
+        self._own_pending_cursor: str | bytes | None = "0"
+        self._claim_cursor: str | bytes = "0-0"
 
     async def _ack(self, message_id: str) -> None:
         await asyncio.wait_for(
@@ -390,12 +391,12 @@ class TrackingWorker:
         handled = 0
 
         # 1. On startup, drain this consumer's own pending messages ('0').
-        if not self._own_pending_drained:
+        if self._own_pending_cursor is not None:
             own = await asyncio.wait_for(
                 self._redis.xreadgroup(
                     groupname=self._cfg.consumer_group,
                     consumername=self._consumer_name,
-                    streams={self._cfg.stream_name: "0"},
+                    streams={self._cfg.stream_name: self._own_pending_cursor},
                     count=self._cfg.batch_size,
                 ),
                 timeout=self._cfg.redis_timeout_seconds,
@@ -404,8 +405,8 @@ class TrackingWorker:
             for msg_id, fields in entries:
                 if await self._handle_entry(msg_id, fields, reclaimed=True):
                     handled += 1
-            if not entries:
-                self._own_pending_drained = True
+            # Failed entries stay pending. Revisit them via idle reclaim, not a hot loop.
+            self._own_pending_cursor = entries[-1][0] if entries else None
 
         # 2. Reclaim abandoned pending entries from crashed/stopped consumers.
         claim_resp = await asyncio.wait_for(
@@ -414,12 +415,14 @@ class TrackingWorker:
                 groupname=self._cfg.consumer_group,
                 consumername=self._consumer_name,
                 min_idle_time=self._cfg.claim_idle_ms,
-                start_id="0-0",
+                start_id=self._claim_cursor,
                 count=self._cfg.batch_size,
             ),
             timeout=self._cfg.redis_timeout_seconds,
         )
-        claimed_entries = claim_resp[1] if len(claim_resp) >= 2 else []
+        # Redis can return an empty page with more pending entries left to scan.
+        self._claim_cursor = claim_resp[0]
+        claimed_entries = claim_resp[1]
         for msg_id, fields in claimed_entries:
             if await self._handle_entry(msg_id, fields, reclaimed=True):
                 handled += 1

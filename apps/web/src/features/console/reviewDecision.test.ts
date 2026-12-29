@@ -47,6 +47,25 @@ describe('reviewDecision local storage', () => {
     expect(decisionRequiresComment('revision_requested')).toBe(true);
   });
 
+  it.each([
+    { decision: 'approved', decidedAt: null },
+    { decision: 'approved', decidedAt: 'invalid' },
+    { decision: 'rejected', decidedAt: '2026-12-28T10:00:00Z' },
+    { decision: 'revision_requested', decidedAt: '2026-12-28T10:00:00Z' },
+  ] as const)('ignores incomplete $decision decisions on load and save', (fields) => {
+    const record = {
+      ...loadLocalReviewDecision('CC-A', 'inv-1'),
+      ...fields,
+      comment: ' ',
+    };
+    window.localStorage.setItem(
+      REVIEW_DECISION_STORAGE_KEY,
+      JSON.stringify({ 'CC-A::inv-1': record }),
+    );
+    expect(loadLocalReviewDecision('CC-A', 'inv-1').decision).toBe('pending');
+    expect(saveLocalReviewDecision(record)).toBe(false);
+  });
+
   it('falls back to pending if localStorage contains corrupt JSON or mismatched keys', () => {
     window.localStorage.setItem(REVIEW_DECISION_STORAGE_KEY, '{bad json');
     expect(loadLocalReviewDecision('CC-A', 'inv-1').decision).toBe('pending');

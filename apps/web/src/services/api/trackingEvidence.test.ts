@@ -193,6 +193,13 @@ describe('describeEvidenceFinding', () => {
 });
 
 describe('fetchTrackingEvidence', () => {
+  it('rejects evidence for another shipment', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json(makeLaggingFixture())));
+    expect(await fetchTrackingEvidence('CC-OTHER')).toMatchObject({
+      ok: false, kind: 'invalid_response',
+    });
+  });
+
   it('validates input locally and maps 404, 503, and 200 responses accurately', async () => {
     const invalid = await fetchTrackingEvidence('bad id!');
     expect(invalid.ok).toBe(false);

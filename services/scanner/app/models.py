@@ -69,6 +69,21 @@ class ErrorResponse(BaseModel):
     error_code: str
 
 
+def _validate_metadata_text(value: Any) -> None:
+    # PostgreSQL jsonb cannot store NUL or an unpaired Unicode surrogate.
+    if isinstance(value, str):
+        if "\x00" in value:
+            raise ValueError("metadata contains a NUL character")
+        value.encode("utf-8")
+    elif isinstance(value, dict):
+        for key, item in value.items():
+            _validate_metadata_text(key)
+            _validate_metadata_text(item)
+    elif isinstance(value, list):
+        for item in value:
+            _validate_metadata_text(item)
+
+
 class CreateShipmentRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -102,9 +117,10 @@ class CreateShipmentRequest(BaseModel):
     def _check_metadata(cls, v: dict[str, Any]) -> dict[str, Any]:
         if len(v) > _MAX_METADATA_KEYS:
             raise ValueError(f"metadata may contain at most {_MAX_METADATA_KEYS} keys")
-        encoded = json.dumps(v, ensure_ascii=True, separators=(",", ":"))
+        encoded = json.dumps(v, ensure_ascii=True, allow_nan=False, separators=(",", ":"))
         if len(encoded.encode("utf-8")) > _MAX_METADATA_BYTES:
             raise ValueError(f"metadata must not exceed {_MAX_METADATA_BYTES} bytes")
+        _validate_metadata_text(v)
         return v
 
 

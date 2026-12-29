@@ -1221,7 +1221,9 @@ function parseReportV2(value: Record<string, unknown>): InvestigationReportV2 | 
   }
 
   let recommendation: RemediationRecommendationV2 | null = null;
+  if (det.classification === 'incident' && causalChain.length === 0) return null;
   if (value.recommendation_status === 'proposed') {
+    if (det.classification !== 'incident') return null;
     recommendation = parseRecommendationV2(value.recommendation, knownRefs);
     if (!recommendation) return null;
   } else if (value.recommendation !== null && value.recommendation !== undefined) {
@@ -1487,7 +1489,12 @@ async function postInvestigation(
 
     if (response.status === 200) {
       const report = parsedJson ? parseInvestigationReport(payload) : null;
-      if (!report) {
+      const expectedVersion = endpoint === INVESTIGATIONS_V2_ENDPOINT ? '2' : '1';
+      if (
+        !report ||
+        report.tracking_id !== validation.value ||
+        report.schema_version !== expectedVersion
+      ) {
         return {
           ok: false,
           kind: 'invalid_response',
