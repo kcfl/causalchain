@@ -4,10 +4,12 @@ on:
   push:
     branches: ["main"]
     paths:
+      - "apps/experience/**"
       - "apps/web/**"
       - ".github/workflows/web.yml"
   pull_request:
     paths:
+      - "apps/experience/**"
       - "apps/web/**"
       - ".github/workflows/web.yml"
 
@@ -51,3 +53,34 @@ jobs:
 
       - name: Deterministic E2E tests (Playwright)
         run: npm run test:e2e
+
+  experience-checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      COMPOSE_PROJECT_NAME: causalchain-experience-ci
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: |
+            apps/experience/package-lock.json
+            apps/web/package-lock.json
+      - name: Build the redesigned dashboard
+        run: |
+          npm --prefix apps/experience ci
+          npm --prefix apps/experience run build
+      - name: Install the shared browser test runner
+        working-directory: apps/web
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+      - name: Start an isolated stack
+        run: docker compose up -d --build --wait
+      - name: Exercise the redesigned client against the local stack
+        run: npm --prefix apps/web run test:e2e:experience
+      - name: Tear down the isolated stack
+        if: always()
+        run: docker compose down -v --remove-orphans

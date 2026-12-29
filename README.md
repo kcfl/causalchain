@@ -1,8 +1,26 @@
 # CausalChain
 
+## Run the redesigned dashboard shown in the live demo
+
+Use Docker Compose and Node.js 24 or later. Follow the [provider setup](#prerequisites) for AI investigations. The tracking and scanner workflows can run without a provider.
+
+From the repository root, run
+
+```sh
+docker compose up -d --build --wait
+npm --prefix apps/experience ci
+npm --prefix apps/experience run dev
+```
+
+Open [the home page](http://127.0.0.1:5180/) and then [Live Console](http://127.0.0.1:5180/console). Choose **Add shipment**, select the origin and destination, and submit. Record the pickup in the shipment list. Open [Track shipment](http://127.0.0.1:5180/track) and look up the same ID. On a fresh database, the list starts empty.
+
+The dashboard reads recent shipments and pipeline totals from the API. Operator scan buttons submit real events through a local scanner proxy. Use disposable test data on a trusted machine. The landing page labels its illustrations separately. The investigator remains read-only and approval decisions stay in the browser. Keep `apps/web` in place because the two clients share the investigation and export code. The original client remains available on port 5173.
+
 CausalChain is an autonomous, **read-only** incident investigation framework built for the IITM FedEx SMART Center Hackathon 2027. It investigates failures in a live logistics data platform using real telemetry, separates observed failure boundaries from unproven hypotheses, recommends conditional domain-aligned remediation only when supported, and prepares human approval packages (`execution_allowed: false`) without ever modifying investigated systems.
 
 ## For Judges — Start Here
+
+The [recorded redesign walkthrough](./docs/live-demo/README.md) follows `CC-DEL-57063` from Delhi to Chennai. It includes the exported packages, observed scan counts, review decisions, and model usage for that recording. The six previously audited Level 2 examples below are a separate set.
 
 1. **Follow one shipment.** In the [worker incident](./docs/level2-submission/worker_probe_failure.md), the outbox published scan 2 while tracking still showed scan 1. The worker probe timed out, leaving the cause of the timeout unconfirmed.
 2. **Inspect the decision.** Compare the [approved package](./docs/level2-submission/worker_probe_failure.json) with a [separate recovered case](./docs/level2-submission/recovered_run1.md), where approval was disabled. Decisions stay in the browser. Only a human operator can apply a fix.
@@ -14,7 +32,7 @@ CausalChain is an autonomous, **read-only** incident investigation framework bui
 All six retained live Level 2 investigations ran on frozen backend runtime **`c766cea`** (PR #15) paired with frontend **`52828fd`** (PR #14) using `nvidia_nemotron` / `nvidia/nemotron-3.5-lightning-30b-a3b`, and pass [`scripts/audit_level2_evidence.py`](./scripts/audit_level2_evidence.py) with **`6/6 ok: true`** (zero errors, zero warnings, zero notes).
 
 - **3-page Level 2 design & safety PDF:** [`docs/level2-design.pdf`](./docs/level2-design.pdf)
-- **Quick start:** [`docker compose up -d --build --wait`](#quick-start) (backend on `127.0.0.1:8000/8001/8002`) · [`apps/web`](#web-console--vite-proxy) (`/console` on `127.0.0.1:5173`)
+- **Quick start** — [Redesigned dashboard on port 5180](#run-the-redesigned-dashboard-shown-in-the-live-demo) · [Original dashboard on port 5173](#web-console--vite-proxy)
 - **Investigation traces (incl. pre-`c766cea` failure history):** [`docs/level2-submission/traces.md`](./docs/level2-submission/traces.md)
 - **Model, tool & token usage declaration:** [`docs/level2-submission/usage.md`](./docs/level2-submission/usage.md) — **`30,951` prompt + `3,851` completion = `34,802` total tokens**, **`8` model calls** (`6` accepted + `2` Turn-1 `validation_check_domain_mismatch` repairs on `B1`/`B2`), **`11` read-only tool calls** (`tokens_reported: true` on 6/6; billed costs, snapshot revisions, and development-assistant tokens unrecorded).
 - **Sanitized container log & submission index:** [`investigator_logs_c766cea.txt`](./docs/level2-submission/investigator_logs_c766cea.txt) · [`docs/level2-submission/README.md`](./docs/level2-submission/README.md) · [`docs/level2-status.md`](./docs/level2-status.md)
@@ -35,7 +53,7 @@ Companion Level 2 references: [`docs/level2-investigation-contract.md`](./docs/l
 ### Prerequisites
 
 - Docker Desktop with Compose v2+ and WSL2 backend (Linux containers)
-- Node.js 24+ and npm (only required if running the `apps/web` dashboard locally)
+- Node.js 24+ and npm for either web client
 - No AI API keys, GPU, or manual `.env` file required to start the backend stack (`investigator` starts healthy on `/health/live` and returns `503` on `/health/ready`, `POST /api/v2/investigations`, and `POST /api/v1/investigations` until an LLM provider is configured)
 - To run model-backed investigations, supply `INVESTIGATOR_LLM_BASE_URL`, `INVESTIGATOR_LLM_MODEL`, and `INVESTIGATOR_LLM_API_KEY` (and optional `INVESTIGATOR_FALLBACK_LLM_*`, `INVESTIGATOR_LLM_DISABLE_THINKING`, `INVESTIGATOR_LLM_JSON_MODE`, `INVESTIGATOR_LLM_MAX_TOKENS`) via process environment or an ignored local `.env` — never commit keys to Git (re-run `docker compose up -d --force-recreate investigator` after changing env vars)
 
@@ -127,6 +145,8 @@ See [`docs/architecture.md`](./docs/architecture.md) for the full target archite
 | `api` (`:8000`) | `GET` | `/api/v1/tracking/{tracking_id}` | Projected tracking history (`200`, `202 PROCESSING`, `404`, `422`, `503`) |
 | `api` (`:8000`) | `GET` | `/api/v1/tracking/{tracking_id}/evidence` | Read-only snapshot across ingestion, outbox, projection, and group-wide Redis |
 | `api` (`:8000`) | `GET` | `/api/v1/pipeline/health` | **Level 2:** Read-only outbox/projection/Redis summary + internal worker & publisher probes |
+| `api` (`:8000`) | `GET` | `/api/v1/shipments?limit=8` | Recent shipments with separate accepted and projected sequences. Limit 1–50. |
+| `api` (`:8000`) | `GET` | `/api/v1/pipeline/stats` | Database totals and nullable Redis stream length. Stream length includes retained history. |
 | `scanner` (`:8001`) | `POST` | `/api/v1/shipments` | Create shipment + initial event + transactional outbox row |
 | `scanner` (`:8001`) | `POST` | `/api/v1/shipments/{tracking_id}/events` | Append valid shipment event + transactional outbox row |
 | `investigator` (`:8002`) | `GET` | `/health/live` | Investigator process liveness (`200`) |
@@ -138,7 +158,7 @@ Interactive OpenAPI documentation is available at `/docs` on each HTTP service.
 
 ## Legacy Level 1 (Preserved)
 
-All Level 1 functionality (`schema_version: "1"`, `POST /api/v1/investigations`, single-tool `get_tracking_evidence` calling `GET /api/v1/tracking/{tracking_id}/evidence`, deterministic sequence-comparison wording, and default CLI `--schema-version 1`) and its audited submission evidence remain intact without modification:
+Level 1 keeps its original API and CLI contract. After the read-only tracking lookup, the final model request omits tools and includes the outcome and stage derived from the observed snapshot. The same evidence and citation checks validate the result. The original audited examples remain available below.
 
 - **Level 1 design & safety PDF (3 pages):** [`docs/submission/design.pdf`](./docs/submission/design.pdf)
 - **Contract & review mapping:** [`docs/investigation-report.md`](./docs/investigation-report.md) · [`docs/review-package-mapping.md`](./docs/review-package-mapping.md)
@@ -173,6 +193,17 @@ uv run --directory services/investigator --frozen python ../../scripts/audit_lev
 ```
 
 ### Web checks
+
+For the redesigned dashboard, use a disposable Compose stack. The browser test creates a shipment and records a pickup. Run these commands from the repository root with the stack running.
+
+```sh
+npm --prefix apps/experience ci
+npm --prefix apps/experience run build
+npm --prefix apps/web ci
+npm --prefix apps/web run test:e2e:experience
+```
+
+The test uses local Chrome or Playwright Chromium in CI. The original dashboard checks follow.
 
 Run these commands from `apps/web/`.
 

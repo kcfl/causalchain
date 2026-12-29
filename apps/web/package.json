@@ -10,7 +10,8 @@
     "typecheck": "tsc -b --noEmit",
     "lint": "eslint .",
     "test": "vitest run",
-    "test:e2e": "playwright test"
+    "test:e2e": "playwright test",
+    "test:e2e:experience": "playwright test --config=playwright.experience.config.ts"
   },
   "dependencies": {
     "@fontsource/bricolage-grotesque": "5.3.2",

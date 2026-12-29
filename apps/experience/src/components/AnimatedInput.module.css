@@ -1,0 +1,36 @@
+.wrap {
+  position: relative;
+  display: block;
+  /* Fills its slot next to the submit button. Basis must stay `auto`: on
+     phones the row stacks, and a px basis would then apply to height and
+     float the mirrored text below the field. */
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.input {
+  width: 100%;
+  /* The visible text comes from the overlay; the caret still blinks. */
+  color: transparent;
+}
+
+.overlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.line {
+  display: flex;
+  align-items: center;
+  height: 100%;
+  overflow: hidden;
+  white-space: pre;
+}
+
+.char {
+  display: inline-block;
+}

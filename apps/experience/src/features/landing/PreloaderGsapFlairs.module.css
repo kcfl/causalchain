@@ -1,0 +1,82 @@
+.stage {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+  z-index: 2;
+}
+
+/* Iconic GSAP 4-blade pinwheel / windmill perched cleanly above the liquid word */
+.windmillWrap {
+  position: absolute;
+  left: 50%;
+  top: clamp(14px, 11vh, 112px);
+  width: clamp(68px, 10vw, 112px);
+  height: clamp(68px, 10vw, 112px);
+  transform: translateX(-50%);
+  will-change: transform, opacity;
+}
+
+.windmillSvg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  filter: drop-shadow(0 10px 28px rgba(255, 135, 9, 0.22));
+}
+
+/* Companion flair: Causal orbit rings (upper-left) */
+.orbitWrap {
+  position: absolute;
+  left: clamp(20px, 8vw, 128px);
+  top: clamp(28px, 15vh, 148px);
+  width: clamp(54px, 7.5vw, 88px);
+  height: clamp(54px, 7.5vw, 88px);
+  will-change: transform, opacity;
+}
+
+/* Companion flair: 4-point kinetic sparkle (upper-right) */
+.starWrap {
+  position: absolute;
+  right: clamp(22px, 8.5vw, 134px);
+  top: clamp(32px, 15vh, 150px);
+  width: clamp(46px, 6.4vw, 76px);
+  height: clamp(46px, 6.4vw, 76px);
+  will-change: transform, opacity;
+}
+
+/* Companion flair: subtle causal trail below the word (no text) */
+.trailWrap {
+  position: absolute;
+  left: 50%;
+  bottom: clamp(28px, 14vh, 136px);
+  width: min(320px, 68vw);
+  height: 36px;
+  transform: translateX(-50%);
+  will-change: transform, opacity;
+}
+
+.flairSvg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+@media (max-width: 640px) {
+  .windmillWrap {
+    top: clamp(44px, 14vh, 118px);
+    width: 78px;
+    height: 78px;
+  }
+
+  .orbitWrap,
+  .starWrap {
+    display: none;
+  }
+
+  .trailWrap {
+    bottom: clamp(56px, 15vh, 126px);
+    width: min(240px, 72vw);
+  }
+}

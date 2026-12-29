@@ -1,0 +1,226 @@
+{
+  "export_format": "causalchain.approval_package.v1",
+  "exported_at": "2026-12-29T14:02:21.078Z",
+  "is_previous_observation": false,
+  "tracking_id": "CC-DEL-57063",
+  "shipment_id": "43a12e63-0138-4b51-bcd9-3000daf03c04",
+  "investigation_id": "e486b824-09d5-44d2-ab92-a20cac39e124",
+  "source_schema_version": "1",
+  "classification": "false_alarm",
+  "classification_source": "derived_from_v1_outcome",
+  "severity": null,
+  "failure_domain": null,
+  "confidence": null,
+  "diagnosis_basis": null,
+  "evidence_citations": [
+    {
+      "finding_id": "f-1",
+      "citation": "ev-1:data.comparison.accepted_sequence",
+      "found": true,
+      "value": "3"
+    },
+    {
+      "finding_id": "f-1",
+      "citation": "ev-1:data.comparison.projected_sequence",
+      "found": true,
+      "value": "3"
+    },
+    {
+      "finding_id": "f-1",
+      "citation": "ev-1:data.comparison.projection_lag_events",
+      "found": true,
+      "value": "0"
+    },
+    {
+      "finding_id": "f-1",
+      "citation": "ev-1:data.comparison.projection_caught_up",
+      "found": true,
+      "value": "true"
+    },
+    {
+      "finding_id": "f-1",
+      "citation": "ev-1:data.accepted.outbox.status",
+      "found": true,
+      "value": "\"PUBLISHED\""
+    }
+  ],
+  "uncertainty_notes": [
+    "Upstream scanner activity and alert thresholds are not included in this evidence."
+  ],
+  "recommendation_status": null,
+  "withheld_reason": null,
+  "recommendation": null,
+  "approval_package": null,
+  "usage": null,
+  "review_decision": {
+    "decision": "pending",
+    "comment": "",
+    "decidedAt": null,
+    "persistence": "local_only",
+    "trackingId": "CC-DEL-57063",
+    "investigationId": "e486b824-09d5-44d2-ab92-a20cac39e124"
+  },
+  "safety": {
+    "read_only_tools_only": true,
+    "database_credentials_exposed_to_model": false,
+    "automatic_remediation_performed": false,
+    "allowed_tools": [
+      "get_tracking_evidence"
+    ],
+    "approval_records_human_decision_only": true
+  },
+  "report": {
+    "schema_version": "1",
+    "investigation_id": "e486b824-09d5-44d2-ab92-a20cac39e124",
+    "generated_at": "2026-12-29T14:01:55.778589Z",
+    "mode": "model_backed",
+    "model": {
+      "provider": "nvidia_nemotron",
+      "model": "nvidia/nemotron-3.5-lightning-30b-a3b",
+      "tool_calls": [
+        {
+          "tool_name": "get_tracking_evidence",
+          "arguments": {
+            "tracking_id": "CC-DEL-57063"
+          },
+          "evidence_ref": "ev-1",
+          "status": "available",
+          "duration_ms": 21.51
+        }
+      ],
+      "attempts": [
+        {
+          "provider": "nvidia_nemotron",
+          "model": "nvidia/nemotron-3.5-lightning-30b-a3b",
+          "status": "accepted",
+          "error_code": null,
+          "duration_ms": 6832.11
+        }
+      ],
+      "total_deadline_seconds": 60,
+      "elapsed_ms": 6832.14
+    },
+    "tracking_id": "CC-DEL-57063",
+    "alert": {
+      "alert_id": "eba321e8-41c1-4524-8ac4-3e54352394fe",
+      "alert_type": "STALE_TRACKING",
+      "summary": "The public tracking page has not updated.",
+      "source": "operator-console",
+      "triggered_at": "2026-12-29T14:01:48.931000Z",
+      "last_seen_sequence": null,
+      "expected_max_age_seconds": null
+    },
+    "outcome": "caught_up",
+    "last_observed_stage": "projected",
+    "evidence": [
+      {
+        "ref_id": "ev-1",
+        "source": "tracking_evidence_api",
+        "tool_name": "get_tracking_evidence",
+        "target": "/api/v1/tracking/CC-DEL-57063/evidence",
+        "status": "available",
+        "http_status": 200,
+        "observed_at": "2026-12-29T14:01:50.538312Z",
+        "collected_at": "2026-12-29T14:01:50.541617Z",
+        "error_code": null,
+        "error_detail": null,
+        "data": {
+          "tracking_id": "CC-DEL-57063",
+          "shipment_id": "43a12e63-0138-4b51-bcd9-3000daf03c04",
+          "observed_at": "2026-12-29T14:01:50.538312Z",
+          "accepted": {
+            "event_id": "65adf603-68a2-49ea-977f-73a5fa4f0c1b",
+            "sequence": 3,
+            "event_type": "IN_TRANSIT",
+            "facility_id": "DEL",
+            "correlation_id": "9e049031-45d7-45d7-9ae2-1ced89a6e2e0",
+            "occurred_at": "2026-12-29T13:57:56.313000Z",
+            "ingested_at": "2026-12-29T13:57:56.469271Z",
+            "outbox": {
+              "outbox_id": "c755ece8-7792-4001-a3d2-210fa02a7c5c",
+              "status": "PUBLISHED",
+              "created_at": "2026-12-29T13:57:56.469271Z",
+              "published_at": "2026-12-29T13:59:34.537817Z",
+              "attempt_count": 1,
+              "stream_message_id": "1798552774535-0",
+              "last_error": null
+            }
+          },
+          "projection": {
+            "event_id": "65adf603-68a2-49ea-977f-73a5fa4f0c1b",
+            "sequence": 3,
+            "event_type": "IN_TRANSIT",
+            "facility_id": "DEL",
+            "correlation_id": "9e049031-45d7-45d7-9ae2-1ced89a6e2e0",
+            "occurred_at": "2026-12-29T13:57:56.313000Z",
+            "ingested_at": "2026-12-29T13:57:56.469271Z",
+            "projected_at": "2026-12-29T13:59:34.544083Z"
+          },
+          "comparison": {
+            "accepted_sequence": 3,
+            "projected_sequence": 3,
+            "projection_lag_events": 0,
+            "projection_caught_up": true
+          },
+          "redis_consumer_group": {
+            "scope": "consumer_group_wide",
+            "status": "available",
+            "stream": "causalchain:shipments:v1",
+            "consumer_group": "tracking-projector-v1",
+            "pending_entries": 0,
+            "lag": 0,
+            "consumers": 1,
+            "error": null
+          }
+        }
+      }
+    ],
+    "findings": [
+      {
+        "id": "f-1",
+        "statement": "Accepted sequence 3 matches projected sequence 3 (projection_caught_up=true). Outbox status is PUBLISHED.",
+        "certainty": "observed",
+        "evidence_refs": [
+          "ev-1"
+        ],
+        "field_paths": [
+          "ev-1:data.comparison.accepted_sequence",
+          "ev-1:data.comparison.projected_sequence",
+          "ev-1:data.comparison.projection_lag_events",
+          "ev-1:data.comparison.projection_caught_up",
+          "ev-1:data.accepted.outbox.status"
+        ]
+      }
+    ],
+    "alternative_explanations": [
+      {
+        "id": "alt-1",
+        "explanation": "No new physical scan occurred after the latest recorded event.",
+        "why_not_proven": "Evidence API omits upstream scanner logs and alert thresholds.",
+        "evidence_refs": [
+          "ev-1"
+        ],
+        "required_evidence": "Recent scanner ingestion logs and stale-alert configuration."
+      }
+    ],
+    "uncertainty_notes": [
+      "Upstream scanner activity and alert thresholds are not included in this evidence."
+    ],
+    "next_check": {
+      "action": "Review the stale-alert threshold and scanner logs (read-only).",
+      "rationale": "Accepted and projected sequences already match as of observed_at.",
+      "evidence_refs": [
+        "ev-1"
+      ],
+      "read_only": true
+    },
+    "safety": {
+      "read_only_tools_only": true,
+      "database_credentials_exposed_to_model": false,
+      "automatic_remediation_performed": false,
+      "allowed_tools": [
+        "get_tracking_evidence"
+      ]
+    }
+  }
+}

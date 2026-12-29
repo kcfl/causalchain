@@ -11,11 +11,12 @@ from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Protocol
 
-from fastapi import Depends, FastAPI, Request, status
+from fastapi import Depends, FastAPI, Query, Request, status
 from fastapi.responses import JSONResponse
 from pydantic import ValidationError
 
 from app.config import Settings
+from app.dashboard import DashboardRepository, PipelineStats, RecentShipments
 from app.health import (
     DependenciesStatus,
     DependencyManager,
@@ -134,6 +135,7 @@ def create_app(
     _configure_logging(cfg.log_level)
     logger = logging.getLogger("causalchain.api")
     dep_manager = dependencies or DependencyManager(cfg)
+    dashboard = DashboardRepository(dep_manager, cfg.dependency_timeout_seconds, cfg.stream_name)
     reader = tracking_reader or TrackingRepository(dep_manager, cfg.dependency_timeout_seconds)
     evidence_reader = tracking_evidence_reader or TrackingEvidenceRepository(
         dep_manager,
@@ -216,6 +218,43 @@ def create_app(
             uptime_seconds=uptime,
             dependencies=deps,
         )
+
+    def dashboard_unavailable(exc: TrackingUnavailableError) -> JSONResponse:
+        code = "DATABASE_TIMEOUT" if str(exc) == "timeout" else "DATABASE_UNAVAILABLE"
+        return JSONResponse(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            content=ErrorResponse(
+                detail="Dashboard data is temporarily unavailable.", error_code=code
+            ).model_dump(),
+        )
+
+    @application.get(
+        "/api/v1/shipments",
+        response_model=RecentShipments,
+        responses={status.HTTP_503_SERVICE_UNAVAILABLE: {"model": ErrorResponse}},
+        tags=["tracking"],
+    )
+    async def recent_shipments(
+        limit: int = Query(8, ge=1, le=50),
+    ) -> RecentShipments | JSONResponse:
+        """Newest shipments by creation time, with accepted and projected state kept separate."""
+        try:
+            return await dashboard.recent_shipments(limit)
+        except TrackingUnavailableError as exc:
+            return dashboard_unavailable(exc)
+
+    @application.get(
+        "/api/v1/pipeline/stats",
+        response_model=PipelineStats,
+        responses={status.HTTP_503_SERVICE_UNAVAILABLE: {"model": ErrorResponse}},
+        tags=["tracking"],
+    )
+    async def pipeline_stats() -> PipelineStats | JSONResponse:
+        """Pipeline totals. Redis stream length is retained history, not a queue backlog."""
+        try:
+            return await dashboard.pipeline_stats()
+        except TrackingUnavailableError as exc:
+            return dashboard_unavailable(exc)
 
     @application.get(
         "/api/v1/tracking/{tracking_id}",

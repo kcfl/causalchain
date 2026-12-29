@@ -1,0 +1,461 @@
+{
+  "export_format": "causalchain.approval_package.v1",
+  "exported_at": "2026-12-29T13:57:40.101Z",
+  "is_previous_observation": false,
+  "tracking_id": "CC-DEL-57063",
+  "shipment_id": "43a12e63-0138-4b51-bcd9-3000daf03c04",
+  "investigation_id": "d5be22e1-8111-432a-ab4a-89e9683730a1",
+  "source_schema_version": "2",
+  "classification": "false_alarm",
+  "classification_source": "v2_report",
+  "severity": "none",
+  "failure_domain": "none",
+  "confidence": "medium",
+  "diagnosis_basis": "no_pipeline_lag_observed",
+  "evidence_citations": [
+    {
+      "finding_id": "f-1",
+      "citation": "ev-1:data.comparison.accepted_sequence",
+      "found": true,
+      "value": "2"
+    },
+    {
+      "finding_id": "f-1",
+      "citation": "ev-1:data.comparison.projected_sequence",
+      "found": true,
+      "value": "2"
+    },
+    {
+      "finding_id": "f-1",
+      "citation": "ev-1:data.comparison.projection_lag_events",
+      "found": true,
+      "value": "0"
+    },
+    {
+      "finding_id": "f-1",
+      "citation": "ev-1:data.comparison.projection_caught_up",
+      "found": true,
+      "value": "true"
+    },
+    {
+      "finding_id": "f-1",
+      "citation": "ev-1:data.accepted.outbox.status",
+      "found": true,
+      "value": "\"PUBLISHED\""
+    },
+    {
+      "finding_id": "f-2",
+      "citation": "ev-2:data.worker_probe.status",
+      "found": true,
+      "value": "\"healthy\""
+    },
+    {
+      "finding_id": "f-2",
+      "citation": "ev-2:data.worker_probe.error",
+      "found": true,
+      "value": "null"
+    },
+    {
+      "finding_id": "f-2",
+      "citation": "ev-2:data.publisher_probe.status",
+      "found": true,
+      "value": "\"healthy\""
+    },
+    {
+      "finding_id": "f-2",
+      "citation": "ev-2:data.publisher_probe.error",
+      "found": true,
+      "value": "null"
+    },
+    {
+      "finding_id": "f-2",
+      "citation": "ev-2:data.outbox.pending_count",
+      "found": true,
+      "value": "0"
+    }
+  ],
+  "uncertainty_notes": [
+    "Confirm the tracking ID before retrying.",
+    "Matching sequences establish projection catch-up for this tracking ID only; upstream scanner outages or alert-threshold issues are not ruled out."
+  ],
+  "recommendation_status": "withheld",
+  "withheld_reason": "Insufficient evidence for remediation; pipeline is caught up with no anomaly.",
+  "recommendation": null,
+  "approval_package": {
+    "package_id": "a8819188-606b-4232-ae6b-3b1e2e3b2cf7",
+    "investigation_id": "d5be22e1-8111-432a-ab4a-89e9683730a1",
+    "generated_at": "2026-12-29T13:57:26.660577Z",
+    "status": "withheld",
+    "human_approval_required": true,
+    "execution_allowed": false,
+    "withheld_reason": "Insufficient evidence for remediation; pipeline is caught up with no anomaly."
+  },
+  "usage": {
+    "prompt_tokens": 3131,
+    "completion_tokens": 303,
+    "total_tokens": 3434,
+    "tokens_reported": true
+  },
+  "review_decision": {
+    "decision": "pending",
+    "comment": "",
+    "decidedAt": null,
+    "persistence": "local_only",
+    "trackingId": "CC-DEL-57063",
+    "investigationId": "d5be22e1-8111-432a-ab4a-89e9683730a1"
+  },
+  "safety": {
+    "read_only_tools_only": true,
+    "database_credentials_exposed_to_model": false,
+    "automatic_remediation_performed": false,
+    "untrusted_evidence_isolated": true,
+    "allowed_tools": [
+      "get_tracking_evidence",
+      "get_pipeline_health"
+    ],
+    "approval_records_human_decision_only": true
+  },
+  "report": {
+    "schema_version": "2",
+    "investigation_id": "d5be22e1-8111-432a-ab4a-89e9683730a1",
+    "generated_at": "2026-12-29T13:57:26.660577Z",
+    "mode": "model_backed",
+    "tracking_id": "CC-DEL-57063",
+    "alert": {
+      "alert_id": "b4ff0355-587c-41d4-86e5-3c7943bb9025",
+      "alert_type": "STALE_TRACKING",
+      "summary": "Tracking status has not progressed as expected for this shipment.",
+      "source": "operator-console",
+      "triggered_at": "2026-12-29T13:57:22.178000Z",
+      "last_seen_sequence": null,
+      "expected_max_age_seconds": null
+    },
+    "detection": {
+      "classification": "false_alarm",
+      "failure_domain": "none",
+      "severity": "none",
+      "justification": "Tracking evidence lookup returned a shipment record with accepted and projected sequences matching (sequence 2), projection lag 0, and outbox status PUBLISHED. No pipeline lag observed.",
+      "evidence_refs": [
+        "ev-1"
+      ]
+    },
+    "diagnosis": {
+      "diagnosis_basis": "no_pipeline_lag_observed",
+      "root_cause": null,
+      "confidence": "medium",
+      "confidence_justification": "Pipeline health checks confirm no lag (lag=0, caught_up=true, outbox_status=PUBLISHED, worker/probe healthy). Accepted event sequence 2 matches projected sequence 2.",
+      "causal_chain": [],
+      "evidence_refs": [
+        "ev-1"
+      ],
+      "alternative_hypotheses": [
+        {
+          "id": "alt-1",
+          "explanation": "Tracking ID may be mistyped or not yet ingested into pipeline.",
+          "why_not_proven": "Scanner ingestion logs are outside this API scope.",
+          "evidence_refs": [
+            "ev-1"
+          ],
+          "required_evidence": "Scanner ingestion record."
+        }
+      ],
+      "missing_evidence": [
+        "Scanner ingestion record."
+      ]
+    },
+    "timeline": [
+      {
+        "timestamp": "2026-12-29T13:53:44.940000Z",
+        "component": "shipment-scanner",
+        "event": "Shipment event seq 2 (PICKED_UP) occurred at DEL.",
+        "evidence_refs": [
+          "ev-1"
+        ],
+        "field_paths": [
+          "ev-1:data.accepted.occurred_at"
+        ]
+      },
+      {
+        "timestamp": "2026-12-29T13:53:45.224392Z",
+        "component": "shipment-scanner",
+        "event": "Scanner committed event seq 2 (PICKED_UP) to PostgreSQL.",
+        "evidence_refs": [
+          "ev-1"
+        ],
+        "field_paths": [
+          "ev-1:data.accepted.ingested_at"
+        ]
+      },
+      {
+        "timestamp": "2026-12-29T13:53:46.048776Z",
+        "component": "outbox-publisher",
+        "event": "Outbox published event seq 2 to Redis Streams (status=PUBLISHED).",
+        "evidence_refs": [
+          "ev-1"
+        ],
+        "field_paths": [
+          "ev-1:data.accepted.outbox.published_at",
+          "ev-1:data.accepted.outbox.status"
+        ]
+      },
+      {
+        "timestamp": "2026-12-29T13:56:58.379883Z",
+        "component": "tracking-worker",
+        "event": "Tracking projection updated to seq 2 (PICKED_UP at DEL).",
+        "evidence_refs": [
+          "ev-1"
+        ],
+        "field_paths": [
+          "ev-1:data.projection.projected_at"
+        ]
+      },
+      {
+        "timestamp": "2026-12-29T13:57:22.264703Z",
+        "component": "tracking-evidence-api",
+        "event": "Evidence API snapshot assembled (accepted=2, projected=2).",
+        "evidence_refs": [
+          "ev-1"
+        ],
+        "field_paths": [
+          "ev-1:observed_at"
+        ]
+      },
+      {
+        "timestamp": "2026-12-29T13:57:22.410051Z",
+        "component": "pipeline-health-api",
+        "event": "Independent pipeline probe observed worker=healthy (error=None), publisher=healthy (error=None).",
+        "evidence_refs": [
+          "ev-2"
+        ],
+        "field_paths": [
+          "ev-2:observed_at",
+          "ev-2:data.worker_probe.status",
+          "ev-2:data.publisher_probe.status"
+        ]
+      }
+    ],
+    "findings": [
+      {
+        "id": "f-1",
+        "statement": "Accepted sequence 2 matches projected sequence 2 (projection_caught_up=true). Outbox status is PUBLISHED.",
+        "certainty": "observed",
+        "evidence_refs": [
+          "ev-1"
+        ],
+        "field_paths": [
+          "ev-1:data.comparison.accepted_sequence",
+          "ev-1:data.comparison.projected_sequence",
+          "ev-1:data.comparison.projection_lag_events",
+          "ev-1:data.comparison.projection_caught_up",
+          "ev-1:data.accepted.outbox.status"
+        ]
+      },
+      {
+        "id": "f-2",
+        "statement": "Independent pipeline health observed worker_probe=healthy (error=None), publisher_probe=healthy (error=None), outbox_pending=0.",
+        "certainty": "observed",
+        "evidence_refs": [
+          "ev-2"
+        ],
+        "field_paths": [
+          "ev-2:data.worker_probe.status",
+          "ev-2:data.worker_probe.error",
+          "ev-2:data.publisher_probe.status",
+          "ev-2:data.publisher_probe.error",
+          "ev-2:data.outbox.pending_count"
+        ]
+      }
+    ],
+    "recommendation_status": "withheld",
+    "withheld_reason": "Insufficient evidence for remediation; pipeline is caught up with no anomaly.",
+    "recommendation": null,
+    "approval_package": {
+      "package_id": "a8819188-606b-4232-ae6b-3b1e2e3b2cf7",
+      "investigation_id": "d5be22e1-8111-432a-ab4a-89e9683730a1",
+      "generated_at": "2026-12-29T13:57:26.660577Z",
+      "status": "withheld",
+      "human_approval_required": true,
+      "execution_allowed": false,
+      "withheld_reason": "Insufficient evidence for remediation; pipeline is caught up with no anomaly."
+    },
+    "evidence": [
+      {
+        "ref_id": "ev-1",
+        "source": "tracking_evidence_api",
+        "tool_name": "get_tracking_evidence",
+        "target": "/api/v1/tracking/CC-DEL-57063/evidence",
+        "status": "available",
+        "http_status": 200,
+        "observed_at": "2026-12-29T13:57:22.264703Z",
+        "collected_at": "2026-12-29T13:57:22.272926Z",
+        "error_code": null,
+        "error_detail": null,
+        "data": {
+          "tracking_id": "CC-DEL-57063",
+          "shipment_id": "43a12e63-0138-4b51-bcd9-3000daf03c04",
+          "observed_at": "2026-12-29T13:57:22.264703Z",
+          "accepted": {
+            "event_id": "75b52c0d-ff94-419d-80ed-b9d4d3e007af",
+            "sequence": 2,
+            "event_type": "PICKED_UP",
+            "facility_id": "DEL",
+            "correlation_id": "a17fe785-e03f-4b1e-aa6d-b22ef276c153",
+            "occurred_at": "2026-12-29T13:53:44.940000Z",
+            "ingested_at": "2026-12-29T13:53:45.224392Z",
+            "outbox": {
+              "outbox_id": "079efaca-1fe2-4fe8-948c-d7f7f7b105ae",
+              "status": "PUBLISHED",
+              "created_at": "2026-12-29T13:53:45.224392Z",
+              "published_at": "2026-12-29T13:53:46.048776Z",
+              "attempt_count": 1,
+              "stream_message_id": "1798552425963-0",
+              "last_error": null
+            }
+          },
+          "projection": {
+            "event_id": "75b52c0d-ff94-419d-80ed-b9d4d3e007af",
+            "sequence": 2,
+            "event_type": "PICKED_UP",
+            "facility_id": "DEL",
+            "correlation_id": "a17fe785-e03f-4b1e-aa6d-b22ef276c153",
+            "occurred_at": "2026-12-29T13:53:44.940000Z",
+            "ingested_at": "2026-12-29T13:53:45.224392Z",
+            "projected_at": "2026-12-29T13:56:58.379883Z"
+          },
+          "comparison": {
+            "accepted_sequence": 2,
+            "projected_sequence": 2,
+            "projection_lag_events": 0,
+            "projection_caught_up": true
+          },
+          "redis_consumer_group": {
+            "scope": "consumer_group_wide",
+            "status": "available",
+            "stream": "causalchain:shipments:v1",
+            "consumer_group": "tracking-projector-v1",
+            "pending_entries": 0,
+            "lag": 0,
+            "consumers": 1,
+            "error": null
+          }
+        }
+      },
+      {
+        "ref_id": "ev-2",
+        "source": "pipeline_health_api",
+        "tool_name": "get_pipeline_health",
+        "target": "/api/v1/pipeline/health",
+        "status": "available",
+        "http_status": 200,
+        "observed_at": "2026-12-29T13:57:22.410051Z",
+        "collected_at": "2026-12-29T13:57:22.414784Z",
+        "error_code": null,
+        "error_detail": null,
+        "data": {
+          "observed_at": "2026-12-29T13:57:22.410051Z",
+          "outbox": {
+            "pending_count": 0,
+            "oldest_pending_age_seconds": null,
+            "failed_count": 0
+          },
+          "projections": {
+            "total_shipments": 8,
+            "projected_shipments": 8,
+            "latest_projected_at": "2026-12-29T13:56:58.379883Z"
+          },
+          "redis_consumer_group": {
+            "scope": "consumer_group_wide",
+            "status": "available",
+            "stream": "causalchain:shipments:v1",
+            "consumer_group": "tracking-projector-v1",
+            "pending_entries": 0,
+            "lag": 0,
+            "consumers": 1,
+            "consumer_details": [
+              {
+                "name": "worker-4a620e52bc5b-1",
+                "pending": 0,
+                "idle_ms": 187
+              }
+            ],
+            "error": null
+          },
+          "worker_probe": {
+            "status": "healthy",
+            "http_status": 200,
+            "latency_ms": 57.96,
+            "error": null,
+            "last_projected_at": "2026-12-29T13:56:58.420657Z",
+            "last_published_at": null,
+            "failures_total": 0,
+            "last_error_category": null
+          },
+          "publisher_probe": {
+            "status": "healthy",
+            "http_status": 200,
+            "latency_ms": 47.15,
+            "error": null,
+            "last_projected_at": null,
+            "last_published_at": "2026-12-29T13:53:46.084579Z",
+            "failures_total": 0,
+            "last_error_category": null
+          }
+        }
+      }
+    ],
+    "uncertainty_notes": [
+      "Confirm the tracking ID before retrying.",
+      "Matching sequences establish projection catch-up for this tracking ID only; upstream scanner outages or alert-threshold issues are not ruled out."
+    ],
+    "usage": {
+      "provider": "nvidia_nemotron",
+      "model": "nvidia/nemotron-3.5-lightning-30b-a3b",
+      "attempts": [
+        {
+          "provider": "nvidia_nemotron",
+          "model": "nvidia/nemotron-3.5-lightning-30b-a3b",
+          "status": "accepted",
+          "error_code": null,
+          "duration_ms": 4242.83,
+          "prompt_tokens": 3131,
+          "completion_tokens": 303,
+          "total_tokens": 3434
+        }
+      ],
+      "tool_calls": [
+        {
+          "tool_name": "get_tracking_evidence",
+          "arguments": {
+            "tracking_id": "CC-DEL-57063"
+          },
+          "evidence_ref": "ev-1",
+          "status": "available",
+          "duration_ms": 75.43
+        },
+        {
+          "tool_name": "get_pipeline_health",
+          "arguments": {},
+          "evidence_ref": "ev-2",
+          "status": "available",
+          "duration_ms": 141.29
+        }
+      ],
+      "prompt_tokens": 3131,
+      "completion_tokens": 303,
+      "total_tokens": 3434,
+      "tokens_reported": true,
+      "total_deadline_seconds": 60,
+      "elapsed_ms": 4463.27
+    },
+    "safety": {
+      "read_only_tools_only": true,
+      "database_credentials_exposed_to_model": false,
+      "automatic_remediation_performed": false,
+      "untrusted_evidence_isolated": true,
+      "allowed_tools": [
+        "get_tracking_evidence",
+        "get_pipeline_health"
+      ]
+    }
+  }
+}

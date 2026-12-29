@@ -348,6 +348,7 @@ async def test_workflow_distinguishes_all_outcomes_and_preserves_uncertainty(
         base_url="http://llm.local/v1",
         model="fixture-model",
         api_key="sk-test-secret-never-leak",
+        json_mode=True,
         transport=_make_mock_llm_transport(
             _draft_json(outcome=expected_outcome, stage=expected_stage, statement=statement),
             captured_requests=captured_llm_reqs,
@@ -371,6 +372,11 @@ async def test_workflow_distinguishes_all_outcomes_and_preserves_uncertainty(
     assert [t["function"]["name"] for t in captured_llm_reqs[0]["tools"]] == [
         "get_tracking_evidence"
     ]
+    assert "tools" not in captured_llm_reqs[1]
+    assert "tool_choice" not in captured_llm_reqs[1]
+    assert captured_llm_reqs[1]["response_format"] == {"type": "json_object"}
+    final_prompt = captured_llm_reqs[1]["messages"][-1]["content"]
+    assert f"outcome={expected_outcome}, last_observed_stage={expected_stage}" in final_prompt
     assert captured_headers[0]["authorization"] == "Bearer sk-test-secret-never-leak"
     assert "sk-test-secret-never-leak" not in report.model_dump_json()
     if expect_note_substr:

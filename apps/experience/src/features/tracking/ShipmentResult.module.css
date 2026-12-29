@@ -1,0 +1,286 @@
+.journey {
+  --accent: #d96016;
+  padding: clamp(22px, 3.4vw, 40px);
+  border-radius: 28px;
+  background: #ffffff;
+  box-shadow: 0 1px 0 rgba(16, 36, 28, 0.12), 0 24px 50px -38px rgba(16, 58, 44, 0.7);
+}
+
+.journey[data-problem] {
+  --accent: #b42318;
+}
+
+.head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.id {
+  margin: 0 0 8px;
+  font-family: var(--font-mono);
+  font-size: 0.9375rem;
+  font-weight: 600;
+  color: var(--mint-ink-muted);
+  overflow-wrap: anywhere;
+}
+
+.status {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: clamp(1.75rem, 4vw, 3rem);
+  font-weight: 800;
+  line-height: 1.05;
+  letter-spacing: -0.03em;
+  text-wrap: balance;
+}
+
+.journey[data-problem] .status {
+  color: #8f1d14;
+}
+
+.when {
+  margin: 10px 0 0;
+  color: var(--mint-ink-muted);
+}
+
+.refresh {
+  min-height: 44px;
+  padding: 0 18px;
+  border: 1.5px solid var(--mint-border-strong);
+  border-radius: var(--radius-pill);
+  background: transparent;
+  font-size: 0.875rem;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.refresh:hover:not(:disabled) {
+  background: #e4f7ee;
+}
+
+.refresh:disabled {
+  opacity: 0.6;
+}
+
+.route {
+  margin-top: 34px;
+}
+
+.ends {
+  display: flex;
+  justify-content: space-between;
+  font-family: var(--font-display);
+  font-size: 1.25rem;
+  font-weight: 700;
+}
+
+.ends span:last-child {
+  text-align: right;
+}
+
+.ends small {
+  display: block;
+  font-family: var(--font-sans);
+  font-size: 0.8125rem;
+  font-weight: 500;
+  color: var(--mint-ink-muted);
+}
+
+.rail {
+  position: relative;
+  height: 10px;
+  margin: 50px 10% 0;
+  border-radius: 99px;
+  background: #dcefe6;
+}
+
+.fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: var(--progress);
+  border-radius: inherit;
+  background: var(--accent);
+  transition: width 900ms var(--ease-snappy);
+}
+
+.parcel {
+  position: absolute;
+  bottom: 5px;
+  left: var(--progress);
+  line-height: 0;
+  transform: translateX(-50%);
+  transition: left 900ms var(--ease-snappy);
+}
+
+.stops {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  margin: 14px 0 0;
+  padding: 0;
+  list-style: none;
+  font-size: 0.9375rem;
+  text-align: center;
+  color: var(--mint-ink-muted);
+}
+
+.stops li[data-state='now'] {
+  font-weight: 700;
+  color: var(--mint-ink);
+}
+
+.stops li[data-state='next'] {
+  color: #5c7368;
+}
+
+.history {
+  margin-top: 36px;
+}
+
+.historyTitle {
+  margin: 0 0 6px;
+  font-family: var(--font-display);
+  font-size: 1.5rem;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+}
+
+.list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.item {
+  position: relative;
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 16px 0 16px 34px;
+  border-bottom: 1px solid rgba(16, 36, 28, 0.12);
+}
+
+.item::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: -1px;
+  left: 8px;
+  width: 2px;
+  background: #bcd9cb;
+}
+
+.item:first-child::before {
+  top: 26px;
+}
+
+.item:last-child::before {
+  bottom: auto;
+  height: 26px;
+}
+
+.item:only-child::before {
+  display: none;
+}
+
+.item::after {
+  content: '';
+  position: absolute;
+  top: 20px;
+  left: 2px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: #6f9484;
+  box-shadow: 0 0 0 4px #f4fbf7;
+}
+
+.item[data-latest]::after {
+  background: #d96016;
+}
+
+.item[data-tone='done']::after {
+  background: #1c7c5b;
+}
+
+.item[data-tone='problem']::after {
+  background: #b42318;
+}
+
+.event,
+.time {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.event strong {
+  font-size: 1.0625rem;
+}
+
+.event span,
+.time time {
+  font-size: 0.875rem;
+  color: var(--mint-ink-muted);
+}
+
+.event code {
+  font-family: var(--font-mono);
+  font-size: 0.8125rem;
+}
+
+.time {
+  text-align: right;
+}
+
+.time strong {
+  font-size: 0.9375rem;
+  font-weight: 600;
+}
+
+.technical {
+  margin-top: 14px;
+  font-size: 0.875rem;
+}
+
+.technical summary {
+  width: fit-content;
+  padding: 10px 0;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.scroll {
+  overflow-x: auto;
+}
+
+.technical table {
+  width: 100%;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+}
+
+.technical th,
+.technical td {
+  padding: 9px 16px 9px 0;
+  border-bottom: 1px solid rgba(16, 36, 28, 0.1);
+  text-align: left;
+  white-space: nowrap;
+}
+
+@media (max-width: 600px) {
+  .stops {
+    font-size: 0.75rem;
+    line-height: 1.3;
+  }
+
+  .ends {
+    font-size: 1.0625rem;
+  }
+
+  .refresh {
+    padding: 0 14px;
+  }
+}

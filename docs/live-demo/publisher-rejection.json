@@ -1,0 +1,539 @@
+{
+  "export_format": "causalchain.approval_package.v1",
+  "exported_at": "2026-12-29T13:59:25.586Z",
+  "is_previous_observation": false,
+  "tracking_id": "CC-DEL-57063",
+  "shipment_id": "43a12e63-0138-4b51-bcd9-3000daf03c04",
+  "investigation_id": "5b9304ce-cf85-4aa9-8788-d9ce138c5843",
+  "source_schema_version": "2",
+  "classification": "incident",
+  "classification_source": "v2_report",
+  "severity": "high",
+  "failure_domain": "outbox_publication",
+  "confidence": "medium",
+  "diagnosis_basis": "observed_probe_failure",
+  "evidence_citations": [
+    {
+      "finding_id": "f-1",
+      "citation": "ev-1:data.comparison.accepted_sequence",
+      "found": true,
+      "value": "3"
+    },
+    {
+      "finding_id": "f-1",
+      "citation": "ev-1:data.comparison.projected_sequence",
+      "found": true,
+      "value": "2"
+    },
+    {
+      "finding_id": "f-1",
+      "citation": "ev-1:data.comparison.projection_lag_events",
+      "found": true,
+      "value": "1"
+    },
+    {
+      "finding_id": "f-1",
+      "citation": "ev-1:data.comparison.projection_caught_up",
+      "found": true,
+      "value": "false"
+    },
+    {
+      "finding_id": "f-1",
+      "citation": "ev-1:data.accepted.outbox.status",
+      "found": true,
+      "value": "\"PENDING\""
+    },
+    {
+      "finding_id": "f-2",
+      "citation": "ev-2:data.worker_probe.status",
+      "found": true,
+      "value": "\"healthy\""
+    },
+    {
+      "finding_id": "f-2",
+      "citation": "ev-2:data.worker_probe.error",
+      "found": true,
+      "value": "null"
+    },
+    {
+      "finding_id": "f-2",
+      "citation": "ev-2:data.publisher_probe.status",
+      "found": true,
+      "value": "\"unavailable\""
+    },
+    {
+      "finding_id": "f-2",
+      "citation": "ev-2:data.publisher_probe.error",
+      "found": true,
+      "value": "\"timeout\""
+    },
+    {
+      "finding_id": "f-2",
+      "citation": "ev-2:data.outbox.pending_count",
+      "found": true,
+      "value": "1"
+    }
+  ],
+  "uncertainty_notes": [
+    "HTTP probe failure cannot confirm process stoppage.",
+    "outbox-publisher probe returned unavailable (timeout); timeout, DNS, or network failures cannot independently prove process stoppage."
+  ],
+  "recommendation_status": "proposed",
+  "withheld_reason": null,
+  "recommendation": {
+    "proposed_remediation": "Inspect logs; with approval, restart if faulty.",
+    "justification": "Probe failure coincides with the observed outbox boundary.",
+    "evidence_refs": [
+      "ev-1",
+      "ev-2"
+    ],
+    "prerequisites": [
+      "Human operator approval."
+    ],
+    "ordered_steps": [
+      "Inspect publisher logs (read-only).",
+      "With approval, restart publisher only if confirmed faulty."
+    ],
+    "affected_components": [
+      "publisher"
+    ],
+    "impact": "Brief pause as pending entries drain.",
+    "risks_and_mitigations": [
+      {
+        "risk": "Crash loop on restart",
+        "mitigation": "Inspect logs first."
+      }
+    ],
+    "validation_checks": [
+      {
+        "check": "GET /api/v1/pipeline/health",
+        "success_criteria": "publisher_probe.status==healthy and outbox pending drains.",
+        "read_only": true
+      }
+    ],
+    "rollback_conditions": [
+      "Repeated crash or rising failure counts."
+    ],
+    "rollback_procedure": [
+      "Stop restarted publisher and escalate; outbox entries remain durable."
+    ]
+  },
+  "approval_package": {
+    "package_id": "b8716082-f3dc-4d8f-9686-786942033295",
+    "investigation_id": "5b9304ce-cf85-4aa9-8788-d9ce138c5843",
+    "generated_at": "2026-12-29T13:58:29.924948Z",
+    "status": "pending_review",
+    "human_approval_required": true,
+    "execution_allowed": false,
+    "withheld_reason": null
+  },
+  "usage": {
+    "prompt_tokens": 4376,
+    "completion_tokens": 538,
+    "total_tokens": 4914,
+    "tokens_reported": true
+  },
+  "review_decision": {
+    "decision": "rejected",
+    "comment": "Demo review. Hold this proposal until publisher logs are available.",
+    "decidedAt": "2026-12-29T13:59:20.418Z",
+    "persistence": "local_only",
+    "trackingId": "CC-DEL-57063",
+    "investigationId": "5b9304ce-cf85-4aa9-8788-d9ce138c5843"
+  },
+  "safety": {
+    "read_only_tools_only": true,
+    "database_credentials_exposed_to_model": false,
+    "automatic_remediation_performed": false,
+    "untrusted_evidence_isolated": true,
+    "allowed_tools": [
+      "get_tracking_evidence",
+      "get_pipeline_health"
+    ],
+    "approval_records_human_decision_only": true
+  },
+  "report": {
+    "schema_version": "2",
+    "investigation_id": "5b9304ce-cf85-4aa9-8788-d9ce138c5843",
+    "generated_at": "2026-12-29T13:58:29.924948Z",
+    "mode": "model_backed",
+    "tracking_id": "CC-DEL-57063",
+    "alert": {
+      "alert_id": "af969e15-86b7-4223-9356-16a6ed9df9b4",
+      "alert_type": "STALE_TRACKING",
+      "summary": "Tracking status has not progressed as expected for this shipment.",
+      "source": "operator-console",
+      "triggered_at": "2026-12-29T13:58:18.873000Z",
+      "last_seen_sequence": null,
+      "expected_max_age_seconds": null
+    },
+    "detection": {
+      "classification": "incident",
+      "failure_domain": "outbox_publication",
+      "severity": "high",
+      "justification": "Accepted event trails in projection while publisher probe is unavailable.",
+      "evidence_refs": [
+        "ev-1",
+        "ev-2"
+      ]
+    },
+    "diagnosis": {
+      "diagnosis_basis": "observed_probe_failure",
+      "root_cause": "Publisher probe failed across the outbound boundary; process exit is unconfirmed.",
+      "confidence": "medium",
+      "confidence_justification": "HTTP probe failure matches trailing projection.",
+      "causal_chain": [
+        {
+          "step": 1,
+          "component": "publisher",
+          "observation": "Outbox state matches post-outbox boundary while publisher_probe is unavailable.",
+          "evidence_refs": [
+            "ev-1",
+            "ev-2"
+          ],
+          "field_paths": [
+            "ev-1:data.accepted.outbox.status",
+            "ev-2:data.publisher_probe.status"
+          ]
+        }
+      ],
+      "evidence_refs": [
+        "ev-1",
+        "ev-2"
+      ],
+      "alternative_hypotheses": [
+        {
+          "id": "alt-1",
+          "explanation": "Publisher may be unreachable due to network or DNS issue rather than exit.",
+          "why_not_proven": "HTTP probes do not expose container exit codes.",
+          "evidence_refs": [
+            "ev-2"
+          ],
+          "required_evidence": "Container runtime status and publisher logs."
+        }
+      ],
+      "missing_evidence": [
+        "Container runtime status and publisher logs."
+      ]
+    },
+    "timeline": [
+      {
+        "timestamp": "2026-12-29T13:56:58.379883Z",
+        "component": "tracking-worker",
+        "event": "Tracking projection updated to seq 2 (PICKED_UP at DEL).",
+        "evidence_refs": [
+          "ev-1"
+        ],
+        "field_paths": [
+          "ev-1:data.projection.projected_at"
+        ]
+      },
+      {
+        "timestamp": "2026-12-29T13:57:56.313000Z",
+        "component": "shipment-scanner",
+        "event": "Shipment event seq 3 (IN_TRANSIT) occurred at DEL.",
+        "evidence_refs": [
+          "ev-1"
+        ],
+        "field_paths": [
+          "ev-1:data.accepted.occurred_at"
+        ]
+      },
+      {
+        "timestamp": "2026-12-29T13:57:56.469271Z",
+        "component": "shipment-scanner",
+        "event": "Scanner committed event seq 3 (IN_TRANSIT) to PostgreSQL.",
+        "evidence_refs": [
+          "ev-1"
+        ],
+        "field_paths": [
+          "ev-1:data.accepted.ingested_at"
+        ]
+      },
+      {
+        "timestamp": "2026-12-29T13:58:18.960994Z",
+        "component": "tracking-evidence-api",
+        "event": "Evidence API snapshot assembled (accepted=3, projected=2).",
+        "evidence_refs": [
+          "ev-1"
+        ],
+        "field_paths": [
+          "ev-1:observed_at"
+        ]
+      },
+      {
+        "timestamp": "2026-12-29T13:58:21.524577Z",
+        "component": "pipeline-health-api",
+        "event": "Independent pipeline probe observed worker=healthy (error=None), publisher=unavailable (error=timeout).",
+        "evidence_refs": [
+          "ev-2"
+        ],
+        "field_paths": [
+          "ev-2:observed_at",
+          "ev-2:data.worker_probe.status",
+          "ev-2:data.publisher_probe.status"
+        ]
+      }
+    ],
+    "findings": [
+      {
+        "id": "f-1",
+        "statement": "Accepted sequence 3 is ahead of projected sequence 2 (lag=1 event, projection_caught_up=false). Outbox status is PENDING.",
+        "certainty": "observed",
+        "evidence_refs": [
+          "ev-1"
+        ],
+        "field_paths": [
+          "ev-1:data.comparison.accepted_sequence",
+          "ev-1:data.comparison.projected_sequence",
+          "ev-1:data.comparison.projection_lag_events",
+          "ev-1:data.comparison.projection_caught_up",
+          "ev-1:data.accepted.outbox.status"
+        ]
+      },
+      {
+        "id": "f-2",
+        "statement": "Independent pipeline health observed worker_probe=healthy (error=None), publisher_probe=unavailable (error=timeout), outbox_pending=1.",
+        "certainty": "observed",
+        "evidence_refs": [
+          "ev-2"
+        ],
+        "field_paths": [
+          "ev-2:data.worker_probe.status",
+          "ev-2:data.worker_probe.error",
+          "ev-2:data.publisher_probe.status",
+          "ev-2:data.publisher_probe.error",
+          "ev-2:data.outbox.pending_count"
+        ]
+      }
+    ],
+    "recommendation_status": "proposed",
+    "withheld_reason": null,
+    "recommendation": {
+      "proposed_remediation": "Inspect logs; with approval, restart if faulty.",
+      "justification": "Probe failure coincides with the observed outbox boundary.",
+      "evidence_refs": [
+        "ev-1",
+        "ev-2"
+      ],
+      "prerequisites": [
+        "Human operator approval."
+      ],
+      "ordered_steps": [
+        "Inspect publisher logs (read-only).",
+        "With approval, restart publisher only if confirmed faulty."
+      ],
+      "affected_components": [
+        "publisher"
+      ],
+      "impact": "Brief pause as pending entries drain.",
+      "risks_and_mitigations": [
+        {
+          "risk": "Crash loop on restart",
+          "mitigation": "Inspect logs first."
+        }
+      ],
+      "validation_checks": [
+        {
+          "check": "GET /api/v1/pipeline/health",
+          "success_criteria": "publisher_probe.status==healthy and outbox pending drains.",
+          "read_only": true
+        }
+      ],
+      "rollback_conditions": [
+        "Repeated crash or rising failure counts."
+      ],
+      "rollback_procedure": [
+        "Stop restarted publisher and escalate; outbox entries remain durable."
+      ]
+    },
+    "approval_package": {
+      "package_id": "b8716082-f3dc-4d8f-9686-786942033295",
+      "investigation_id": "5b9304ce-cf85-4aa9-8788-d9ce138c5843",
+      "generated_at": "2026-12-29T13:58:29.924948Z",
+      "status": "pending_review",
+      "human_approval_required": true,
+      "execution_allowed": false,
+      "withheld_reason": null
+    },
+    "evidence": [
+      {
+        "ref_id": "ev-1",
+        "source": "tracking_evidence_api",
+        "tool_name": "get_tracking_evidence",
+        "target": "/api/v1/tracking/CC-DEL-57063/evidence",
+        "status": "available",
+        "http_status": 200,
+        "observed_at": "2026-12-29T13:58:18.960994Z",
+        "collected_at": "2026-12-29T13:58:18.972659Z",
+        "error_code": null,
+        "error_detail": null,
+        "data": {
+          "tracking_id": "CC-DEL-57063",
+          "shipment_id": "43a12e63-0138-4b51-bcd9-3000daf03c04",
+          "observed_at": "2026-12-29T13:58:18.960994Z",
+          "accepted": {
+            "event_id": "65adf603-68a2-49ea-977f-73a5fa4f0c1b",
+            "sequence": 3,
+            "event_type": "IN_TRANSIT",
+            "facility_id": "DEL",
+            "correlation_id": "9e049031-45d7-45d7-9ae2-1ced89a6e2e0",
+            "occurred_at": "2026-12-29T13:57:56.313000Z",
+            "ingested_at": "2026-12-29T13:57:56.469271Z",
+            "outbox": {
+              "outbox_id": "c755ece8-7792-4001-a3d2-210fa02a7c5c",
+              "status": "PENDING",
+              "created_at": "2026-12-29T13:57:56.469271Z",
+              "published_at": null,
+              "attempt_count": 0,
+              "stream_message_id": null,
+              "last_error": null
+            }
+          },
+          "projection": {
+            "event_id": "75b52c0d-ff94-419d-80ed-b9d4d3e007af",
+            "sequence": 2,
+            "event_type": "PICKED_UP",
+            "facility_id": "DEL",
+            "correlation_id": "a17fe785-e03f-4b1e-aa6d-b22ef276c153",
+            "occurred_at": "2026-12-29T13:53:44.940000Z",
+            "ingested_at": "2026-12-29T13:53:45.224392Z",
+            "projected_at": "2026-12-29T13:56:58.379883Z"
+          },
+          "comparison": {
+            "accepted_sequence": 3,
+            "projected_sequence": 2,
+            "projection_lag_events": 1,
+            "projection_caught_up": false
+          },
+          "redis_consumer_group": {
+            "scope": "consumer_group_wide",
+            "status": "available",
+            "stream": "causalchain:shipments:v1",
+            "consumer_group": "tracking-projector-v1",
+            "pending_entries": 0,
+            "lag": 0,
+            "consumers": 1,
+            "error": null
+          }
+        }
+      },
+      {
+        "ref_id": "ev-2",
+        "source": "pipeline_health_api",
+        "tool_name": "get_pipeline_health",
+        "target": "/api/v1/pipeline/health",
+        "status": "available",
+        "http_status": 200,
+        "observed_at": "2026-12-29T13:58:21.524577Z",
+        "collected_at": "2026-12-29T13:58:21.527536Z",
+        "error_code": null,
+        "error_detail": null,
+        "data": {
+          "observed_at": "2026-12-29T13:58:21.524577Z",
+          "outbox": {
+            "pending_count": 1,
+            "oldest_pending_age_seconds": 22.552,
+            "failed_count": 0
+          },
+          "projections": {
+            "total_shipments": 8,
+            "projected_shipments": 8,
+            "latest_projected_at": "2026-12-29T13:56:58.379883Z"
+          },
+          "redis_consumer_group": {
+            "scope": "consumer_group_wide",
+            "status": "available",
+            "stream": "causalchain:shipments:v1",
+            "consumer_group": "tracking-projector-v1",
+            "pending_entries": 0,
+            "lag": 0,
+            "consumers": 1,
+            "consumer_details": [
+              {
+                "name": "worker-4a620e52bc5b-1",
+                "pending": 0,
+                "idle_ms": 1001
+              }
+            ],
+            "error": null
+          },
+          "worker_probe": {
+            "status": "healthy",
+            "http_status": 200,
+            "latency_ms": 22.06,
+            "error": null,
+            "last_projected_at": "2026-12-29T13:56:58.420657Z",
+            "last_published_at": null,
+            "failures_total": 0,
+            "last_error_category": null
+          },
+          "publisher_probe": {
+            "status": "unavailable",
+            "http_status": null,
+            "latency_ms": null,
+            "error": "timeout",
+            "last_projected_at": null,
+            "last_published_at": null,
+            "failures_total": null,
+            "last_error_category": null
+          }
+        }
+      }
+    ],
+    "uncertainty_notes": [
+      "HTTP probe failure cannot confirm process stoppage.",
+      "outbox-publisher probe returned unavailable (timeout); timeout, DNS, or network failures cannot independently prove process stoppage."
+    ],
+    "usage": {
+      "provider": "nvidia_nemotron",
+      "model": "nvidia/nemotron-3.5-lightning-30b-a3b",
+      "attempts": [
+        {
+          "provider": "nvidia_nemotron",
+          "model": "nvidia/nemotron-3.5-lightning-30b-a3b",
+          "status": "accepted",
+          "error_code": null,
+          "duration_ms": 8394.27,
+          "prompt_tokens": 4376,
+          "completion_tokens": 538,
+          "total_tokens": 4914
+        }
+      ],
+      "tool_calls": [
+        {
+          "tool_name": "get_tracking_evidence",
+          "arguments": {
+            "tracking_id": "CC-DEL-57063"
+          },
+          "evidence_ref": "ev-1",
+          "status": "available",
+          "duration_ms": 86.72
+        },
+        {
+          "tool_name": "get_pipeline_health",
+          "arguments": {},
+          "evidence_ref": "ev-2",
+          "status": "available",
+          "duration_ms": 2553.84
+        }
+      ],
+      "prompt_tokens": 4376,
+      "completion_tokens": 538,
+      "total_tokens": 4914,
+      "tokens_reported": true,
+      "total_deadline_seconds": 60,
+      "elapsed_ms": 11039.21
+    },
+    "safety": {
+      "read_only_tools_only": true,
+      "database_credentials_exposed_to_model": false,
+      "automatic_remediation_performed": false,
+      "untrusted_evidence_isolated": true,
+      "allowed_tools": [
+        "get_tracking_evidence",
+        "get_pipeline_health"
+      ]
+    }
+  }
+}
