@@ -2,6 +2,13 @@
 
 CausalChain is an autonomous, **read-only** incident investigation framework built for the IITM FedEx SMART Center Hackathon 2027. It investigates failures in a live logistics data platform using real telemetry, separates observed failure boundaries from unproven hypotheses, recommends conditional domain-aligned remediation only when supported, and prepares human approval packages (`execution_allowed: false`) without ever modifying investigated systems.
 
+## For Judges — Start Here
+
+1. **Follow one shipment.** In the [worker incident](./docs/level2-submission/worker_probe_failure.md), the outbox published scan 2 while tracking still showed scan 1. The worker probe timed out, leaving the cause of the timeout unconfirmed.
+2. **Inspect the decision.** Compare the [approved package](./docs/level2-submission/worker_probe_failure.json) with a [separate recovered case](./docs/level2-submission/recovered_run1.md), where approval was disabled. Decisions stay in the browser. Only a human operator can apply a fix.
+3. **Check the evidence.** Review the [three-page design](./docs/level2-design.pdf), [six live runs and exports](./docs/level2-submission/README.md), [investigation traces](./docs/level2-submission/traces.md) and [usage declaration](./docs/level2-submission/usage.md).
+4. **Reproduce the results.** [Audit the saved packages](#audit-the-level-2-packages) with `uv` and no API key, or [run the isolated demo](./docs/level2-submission/live-demo-runbook.md). Generating new AI reports requires a configured provider.
+
 ## Level 2 Submission Quick Links & Audited Evidence
 
 All six retained live Level 2 investigations ran on frozen backend runtime **`c766cea`** (PR #15) paired with frontend **`52828fd`** (PR #14) using `nvidia_nemotron` / `nvidia/nemotron-3.5-lightning-30b-a3b`, and pass [`scripts/audit_level2_evidence.py`](./scripts/audit_level2_evidence.py) with **`6/6 ok: true`** (zero errors, zero warnings, zero notes).
@@ -155,13 +162,19 @@ uv run --directory services/investigator --frozen ruff format --check .
 uv run --directory services/investigator --frozen pytest -m "not integration"
 ```
 
-Run the same commands against `services/api`, `services/scanner`, and `services/pipeline` (and `-m integration` against an isolated running Compose stack). To re-audit the six Level 2 approval packages:
+Run the same commands against `services/api`, `services/scanner`, and `services/pipeline` (and `-m integration` against an isolated running Compose stack).
+
+### Audit the Level 2 packages
+
+Run this command from the repository root with `uv`. It checks the six saved packages locally without Docker or a provider key. Expect six `"ok": true` results and exit code `0`.
 
 ```bash
 uv run --directory services/investigator --frozen python ../../scripts/audit_level2_evidence.py ../../docs/level2-submission/worker_probe_failure.json ../../docs/level2-submission/publisher_backlog_run1.json ../../docs/level2-submission/publisher_backlog_run2.json ../../docs/level2-submission/recovered_run1.json ../../docs/level2-submission/recovered_run2.json ../../docs/level2-submission/insufficient_evidence.json
 ```
 
-For `apps/web/`:
+### Web checks
+
+Run these commands from `apps/web/`.
 
 ```bash
 npm ci

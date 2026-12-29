@@ -5,7 +5,7 @@ Concise walkthrough for judges. Keeps **verified live telemetry** distinct from 
 ## Setup (Before Presenting)
 
 - Start the isolated stack using [`live-demo-runbook.md`](./live-demo-runbook.md) (`API_PORT=18000`, `SCANNER_PORT=18001`, `INVESTIGATOR_PORT=18002`).
-- Open `/console` (frontend `apps/web`) pointed at the stack, or keep `Invoke-RestMethod`/`curl` ready alongside `docs/level2-design.pdf`.
+- Follow [Connect the console](./live-demo-runbook.md#connect-the-console) in a second terminal. Choose [console mode](./live-demo-runbook.md#choose-whether-to-generate-reports) in the first terminal and run Case A to create the shipment. Verify that the console shows sequence 1 before demonstrating the worker failure.
 - Confirm **no** database credentials, Docker socket, or write tools exist inside `investigator`.
 
 ---

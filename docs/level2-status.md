@@ -1,6 +1,11 @@
 # CausalChain Level 2 — Backend Status & Verification Summary
 
-Branch: `feat/level2-investigator` (base: Level 1 `main` @ `cd121ed123b87aa26f2934903a0fc3abea9e8711`)
+Both Level 2 changes merged into `main` and passed their post-merge checks.
+
+| Change | Merge commit | Post-merge checks |
+| --- | --- | --- |
+| [Backend #15](https://github.com/kcfl/causalchain/pull/15) | [`9e896f5`](https://github.com/kcfl/causalchain/commit/9e896f5c9e022a92a50274dd4cf51083304e4923) | [CI](https://github.com/kcfl/causalchain/actions/runs/52355713555) |
+| [Frontend #14](https://github.com/kcfl/causalchain/pull/14) | [`5f1c6ac`](https://github.com/kcfl/causalchain/commit/5f1c6ac681461fc5a7356358da252dd21fd33e86) | [CI](https://github.com/kcfl/causalchain/actions/runs/52364509736) and [Web](https://github.com/kcfl/causalchain/actions/runs/52364509726) |
 
 This document strictly distinguishes **mocked unit/fixture tests**, **live Docker Compose infrastructure checks**, and **audited live model-backed Level 2 runs** (`c766cea` + `52828fd`). No synthetic LLM outputs or fabricated token counts are recorded.
 
@@ -88,4 +93,3 @@ Full per-attempt breakdowns, exact UUIDs, timestamps, observations (`B1`/`B2` re
 - **No LLM key on Laptop B:** All live model-backed Level 2 runs were executed in Laptop A's isolated environment and audited on Laptop B from the sanitized evidence archive.
 - **Local-only review decisions & roadmap:** Operator review decisions in PR #14 (`52828fd`) are explicitly `local_only`. Multi-operator persisted approvals, container-log/schema/config evidence adapters, and continuous fault/traffic generation remain out of scope for Level 2.
 - **Unrecorded metadata:** Provider billed cost, model snapshot revisions, and development-assistant token totals are unrecorded.
-- **Open PRs:** Backend PR #15 (`feat/level2-investigator`) and frontend PR #14 (`feat/level2-approval-console @ 52828fd`) remain open for final review before merge.
