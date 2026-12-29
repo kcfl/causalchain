@@ -1,0 +1,228 @@
+{
+  "export_format": "causalchain.approval_package.v1",
+  "exported_at": "2026-12-29T14:00:14.559Z",
+  "is_previous_observation": false,
+  "tracking_id": "CC-DEL-57063-MISS",
+  "shipment_id": null,
+  "investigation_id": "fa45daa6-323a-4801-a142-83c9771cc62b",
+  "source_schema_version": "2",
+  "classification": "inconclusive",
+  "classification_source": "v2_report",
+  "severity": "none",
+  "failure_domain": "unknown",
+  "confidence": "none",
+  "diagnosis_basis": "inconclusive",
+  "evidence_citations": [
+    {
+      "finding_id": "f-1",
+      "citation": "ev-1:status",
+      "found": true,
+      "value": "\"not_found\""
+    },
+    {
+      "finding_id": "f-1",
+      "citation": "ev-1:error_code",
+      "found": true,
+      "value": "\"NOT_FOUND\""
+    },
+    {
+      "finding_id": "f-1",
+      "citation": "ev-1:http_status",
+      "found": true,
+      "value": "404"
+    }
+  ],
+  "uncertainty_notes": [
+    "Confirm the tracking ID before retrying.",
+    "Independent pipeline health evidence (get_pipeline_health) was not collected; worker and publisher runtime states remain unverified."
+  ],
+  "recommendation_status": "withheld",
+  "withheld_reason": "Insufficient evidence for remediation.",
+  "recommendation": null,
+  "approval_package": {
+    "package_id": "f7226e26-7817-4275-bdd6-31a7799229bb",
+    "investigation_id": "fa45daa6-323a-4801-a142-83c9771cc62b",
+    "generated_at": "2026-12-29T14:00:01.118674Z",
+    "status": "withheld",
+    "human_approval_required": true,
+    "execution_allowed": false,
+    "withheld_reason": "Insufficient evidence for remediation."
+  },
+  "usage": {
+    "prompt_tokens": 1497,
+    "completion_tokens": 222,
+    "total_tokens": 1719,
+    "tokens_reported": true
+  },
+  "review_decision": {
+    "decision": "pending",
+    "comment": "",
+    "decidedAt": null,
+    "persistence": "local_only",
+    "trackingId": "CC-DEL-57063-MISS",
+    "investigationId": "fa45daa6-323a-4801-a142-83c9771cc62b"
+  },
+  "safety": {
+    "read_only_tools_only": true,
+    "database_credentials_exposed_to_model": false,
+    "automatic_remediation_performed": false,
+    "untrusted_evidence_isolated": true,
+    "allowed_tools": [
+      "get_tracking_evidence",
+      "get_pipeline_health"
+    ],
+    "approval_records_human_decision_only": true
+  },
+  "report": {
+    "schema_version": "2",
+    "investigation_id": "fa45daa6-323a-4801-a142-83c9771cc62b",
+    "generated_at": "2026-12-29T14:00:01.118674Z",
+    "mode": "model_backed",
+    "tracking_id": "CC-DEL-57063-MISS",
+    "alert": {
+      "alert_id": "870a8edf-1b5b-4822-8dc9-3152feeb84fd",
+      "alert_type": "STALE_TRACKING",
+      "summary": "Tracking status has not progressed as expected for this shipment.",
+      "source": "operator-console",
+      "triggered_at": "2026-12-29T13:59:55.829000Z",
+      "last_seen_sequence": null,
+      "expected_max_age_seconds": null
+    },
+    "detection": {
+      "classification": "inconclusive",
+      "failure_domain": "unknown",
+      "severity": "none",
+      "justification": "Tracking evidence lookup did not return a shipment record.",
+      "evidence_refs": [
+        "ev-1"
+      ]
+    },
+    "diagnosis": {
+      "diagnosis_basis": "inconclusive",
+      "root_cause": null,
+      "confidence": "none",
+      "confidence_justification": "No accepted or projected event snapshot is available.",
+      "causal_chain": [],
+      "evidence_refs": [
+        "ev-1"
+      ],
+      "alternative_hypotheses": [
+        {
+          "id": "alt-1",
+          "explanation": "Tracking ID may be mistyped or not yet ingested.",
+          "why_not_proven": "Scanner ingestion logs are outside this API.",
+          "evidence_refs": [
+            "ev-1"
+          ],
+          "required_evidence": "Scanner ingestion record."
+        }
+      ],
+      "missing_evidence": [
+        "Accepted shipment event record."
+      ]
+    },
+    "timeline": [
+      {
+        "timestamp": "2026-12-29T13:59:55.989436Z",
+        "component": "tracking_evidence_api",
+        "event": "get_tracking_evidence returned status=not_found (error_code=NOT_FOUND).",
+        "evidence_refs": [
+          "ev-1"
+        ],
+        "field_paths": [
+          "ev-1:status",
+          "ev-1:error_code"
+        ]
+      }
+    ],
+    "findings": [
+      {
+        "id": "f-1",
+        "statement": "Tracking evidence API reported status=not_found (error_code=NOT_FOUND); sequence comparison is unavailable.",
+        "certainty": "uncertain",
+        "evidence_refs": [
+          "ev-1"
+        ],
+        "field_paths": [
+          "ev-1:status",
+          "ev-1:error_code",
+          "ev-1:http_status"
+        ]
+      }
+    ],
+    "recommendation_status": "withheld",
+    "withheld_reason": "Insufficient evidence for remediation.",
+    "recommendation": null,
+    "approval_package": {
+      "package_id": "f7226e26-7817-4275-bdd6-31a7799229bb",
+      "investigation_id": "fa45daa6-323a-4801-a142-83c9771cc62b",
+      "generated_at": "2026-12-29T14:00:01.118674Z",
+      "status": "withheld",
+      "human_approval_required": true,
+      "execution_allowed": false,
+      "withheld_reason": "Insufficient evidence for remediation."
+    },
+    "evidence": [
+      {
+        "ref_id": "ev-1",
+        "source": "tracking_evidence_api",
+        "tool_name": "get_tracking_evidence",
+        "target": "/api/v1/tracking/CC-DEL-57063-MISS/evidence",
+        "status": "not_found",
+        "http_status": 404,
+        "observed_at": "2026-12-29T13:59:55.989436Z",
+        "collected_at": "2026-12-29T13:59:55.989436Z",
+        "error_code": "NOT_FOUND",
+        "error_detail": "Shipment not found.",
+        "data": null
+      }
+    ],
+    "uncertainty_notes": [
+      "Confirm the tracking ID before retrying.",
+      "Independent pipeline health evidence (get_pipeline_health) was not collected; worker and publisher runtime states remain unverified."
+    ],
+    "usage": {
+      "provider": "nvidia_nemotron",
+      "model": "nvidia/nemotron-3.5-lightning-30b-a3b",
+      "attempts": [
+        {
+          "provider": "nvidia_nemotron",
+          "model": "nvidia/nemotron-3.5-lightning-30b-a3b",
+          "status": "accepted",
+          "error_code": null,
+          "duration_ms": 5081.07,
+          "prompt_tokens": 1497,
+          "completion_tokens": 222,
+          "total_tokens": 1719
+        }
+      ],
+      "tool_calls": [
+        {
+          "tool_name": "get_tracking_evidence",
+          "arguments": {
+            "tracking_id": "CC-DEL-57063-MISS"
+          },
+          "evidence_ref": "ev-1",
+          "status": "not_found",
+          "duration_ms": 140.92
+        }
+      ],
+      "prompt_tokens": 1497,
+      "completion_tokens": 222,
+      "total_tokens": 1719,
+      "tokens_reported": true,
+      "total_deadline_seconds": 60,
+      "elapsed_ms": 5270.44
+    },
+    "safety": {
+      "read_only_tools_only": true,
+      "database_credentials_exposed_to_model": false,
+      "automatic_remediation_performed": false,
+      "untrusted_evidence_isolated": true,
+      "allowed_tools": [
+        "get_tracking_evidence",
+        "get_pipeline_health"
+      ]
+    }
+  }
+}

@@ -1,0 +1,76 @@
+.pax {
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: 40px;
+  background: transparent;
+  cursor: pointer;
+}
+
+.svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  overflow: visible;
+}
+
+.tail {
+  transform-box: view-box;
+  transform-origin: 90px 212px;
+  animation: sway 3.8s ease-in-out infinite;
+}
+
+.cap {
+  transform-box: view-box;
+  transform-origin: 160px 94px;
+  transition: transform 420ms var(--ease-snappy);
+}
+
+.blink {
+  transform-box: view-box;
+  transform-origin: 160px 150px;
+  animation: blink 5.2s infinite;
+}
+
+.cold {
+  animation: shiver 3.4s linear infinite;
+}
+
+.shaking {
+  transform-box: view-box;
+  transform-origin: 160px 250px;
+  animation: shake 620ms ease-in-out;
+}
+
+@keyframes sway {
+  0%, 100% { transform: rotate(3deg); }
+  50% { transform: rotate(-7deg); }
+}
+
+@keyframes blink {
+  0%, 95%, 100% { transform: scaleY(1); }
+  97.5% { transform: scaleY(0.08); }
+}
+
+@keyframes shiver {
+  0%, 74%, 100% { transform: translateX(0); }
+  77%, 83%, 89%, 95% { transform: translateX(-2px); }
+  80%, 86%, 92%, 98% { transform: translateX(2px); }
+}
+
+@keyframes shake {
+  0%, 100% { transform: rotate(0); }
+  15%, 55% { transform: rotate(-7deg); }
+  35%, 75% { transform: rotate(7deg); }
+  90% { transform: rotate(-2deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tail,
+  .blink,
+  .cold,
+  .shaking {
+    animation: none !important;
+  }
+}

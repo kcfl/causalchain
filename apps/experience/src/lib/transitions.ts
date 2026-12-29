@@ -1,0 +1,51 @@
+export const EVENT_SCHEMA_VERSION = 1;
+
+export const SHIPMENT_EVENT_TYPES = [
+  'SHIPMENT_CREATED',
+  'PICKED_UP',
+  'ARRIVED_AT_FACILITY',
+  'DEPARTED_FACILITY',
+  'IN_TRANSIT',
+  'OUT_FOR_DELIVERY',
+  'DELIVERED',
+  'DELIVERY_EXCEPTION',
+] as const;
+
+export type ShipmentEventType = (typeof SHIPMENT_EVENT_TYPES)[number];
+
+export const ALLOWED_TRANSITIONS: Record<ShipmentEventType, readonly ShipmentEventType[]> = {
+  SHIPMENT_CREATED: ['PICKED_UP', 'DELIVERY_EXCEPTION'],
+  PICKED_UP: ['ARRIVED_AT_FACILITY', 'IN_TRANSIT', 'DELIVERY_EXCEPTION'],
+  ARRIVED_AT_FACILITY: [
+    'ARRIVED_AT_FACILITY',
+    'DEPARTED_FACILITY',
+    'OUT_FOR_DELIVERY',
+    'DELIVERY_EXCEPTION',
+  ],
+  DEPARTED_FACILITY: [
+    'IN_TRANSIT',
+    'ARRIVED_AT_FACILITY',
+    'OUT_FOR_DELIVERY',
+    'DELIVERY_EXCEPTION',
+  ],
+  IN_TRANSIT: [
+    'IN_TRANSIT',
+    'ARRIVED_AT_FACILITY',
+    'DEPARTED_FACILITY',
+    'OUT_FOR_DELIVERY',
+    'DELIVERY_EXCEPTION',
+  ],
+  OUT_FOR_DELIVERY: ['DELIVERED', 'DELIVERY_EXCEPTION', 'ARRIVED_AT_FACILITY'],
+  DELIVERY_EXCEPTION: [
+    'DELIVERY_EXCEPTION',
+    'PICKED_UP',
+    'ARRIVED_AT_FACILITY',
+    'IN_TRANSIT',
+    'OUT_FOR_DELIVERY',
+  ],
+  DELIVERED: [],
+};
+
+export function isTransitionAllowed(current: ShipmentEventType, next: ShipmentEventType): boolean {
+  return ALLOWED_TRANSITIONS[current].includes(next);
+}

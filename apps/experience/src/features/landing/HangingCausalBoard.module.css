@@ -1,0 +1,471 @@
+.board {
+  position: relative;
+  width: 100%;
+  max-width: 472px;
+  margin: 0 auto;
+  padding: 52px 14px 12px;
+  perspective: 1150px;
+  perspective-origin: 50% 42%;
+  touch-action: pan-y;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+/* Soft anchor pin mounted on the wall above the V-hanger */
+.anchorShadow {
+  position: absolute;
+  top: 12px;
+  left: 50%;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(14, 43, 69, 0.34), rgba(14, 43, 69, 0) 70%);
+  transform: translate(calc(-50% + 5px), 6px);
+  pointer-events: none;
+  z-index: 0;
+}
+
+.anchorPin {
+  position: absolute;
+  top: 6px;
+  left: 50%;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  transform: translateX(-50%);
+  background:
+    radial-gradient(circle at 34% 30%, #ffffff 0%, #c8d8e6 28%, #284b6b 72%, #0e2b45 100%);
+  border: 1.5px solid rgba(14, 43, 69, 0.72);
+  box-shadow:
+    0 3px 6px rgba(14, 43, 69, 0.28),
+    inset 0 1px 1px rgba(255, 255, 255, 0.65);
+  z-index: 6;
+  pointer-events: none;
+}
+
+/* Dynamic SVG suspension cords that track each plaque's 3D swing */
+.cordsSvg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
+  z-index: 2;
+}
+
+.cordShadow {
+  stroke: rgba(14, 43, 69, 0.16);
+  stroke-width: 3.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  fill: none;
+  filter: blur(1.2px);
+}
+
+.cordBody {
+  stroke: #193b5a;
+  stroke-width: 2.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  fill: none;
+}
+
+.cordSheen {
+  stroke: rgba(235, 248, 255, 0.75);
+  stroke-width: 0.9;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  fill: none;
+}
+
+.knotShadow {
+  fill: rgba(14, 43, 69, 0.22);
+  filter: blur(1.4px);
+}
+
+.knotBead {
+  fill: url(#causal-knot-grad);
+  stroke: rgba(14, 43, 69, 0.8);
+  stroke-width: 1;
+}
+
+/* 3D assembly tilting gently toward the pointer */
+.assembly {
+  position: relative;
+  z-index: 3;
+  transform-style: preserve-3d;
+  will-change: transform;
+}
+
+.list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  transform-style: preserve-3d;
+}
+
+.slot {
+  position: relative;
+  transform-style: preserve-3d;
+}
+
+/* Cast wall shadow floating behind each glass slab */
+.cardShadow {
+  position: absolute;
+  inset: 4px 2px -4px 6px;
+  border-radius: 20px;
+  background: rgba(14, 43, 69, 0.17);
+  filter: blur(11px);
+  transform: translate3d(6px, 12px, -34px);
+  pointer-events: none;
+  will-change: transform, opacity;
+  z-index: 0;
+}
+
+/* Interactive 3D plaque button (swing + drag + flip) */
+.cardPivot {
+  position: relative;
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: #0e2b45;
+  text-align: left;
+  cursor: grab;
+  transform-style: preserve-3d;
+  will-change: transform;
+  appearance: none;
+  -webkit-appearance: none;
+  outline: none;
+  z-index: 2;
+}
+
+.cardPivot:active {
+  cursor: grabbing;
+}
+
+.cardPivot:focus-visible .faceFront,
+.cardPivot:focus-visible .faceBack {
+  border-color: #0e2b45;
+  box-shadow:
+    0 0 0 3px rgba(14, 43, 69, 0.25),
+    inset 0 1px 0 rgba(255, 255, 255, 0.95),
+    0 12px 26px rgba(14, 43, 69, 0.14);
+}
+
+.cardFlipper {
+  position: relative;
+  width: 100%;
+  transform-style: preserve-3d;
+  transition: transform 680ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.cardFlipper[data-flipped='true'] {
+  transform: rotateY(180deg);
+}
+
+/* Extruded acrylic thickness layers giving real rounded-corner 3D slab edges */
+.slabSlice {
+  position: absolute;
+  inset: 0;
+  border-radius: 19px;
+  background: linear-gradient(
+    180deg,
+    rgba(232, 245, 255, 0.68) 0%,
+    rgba(191, 224, 244, 0.72) 100%
+  );
+  border: 1px solid rgba(14, 43, 69, 0.14);
+  pointer-events: none;
+}
+
+.slice1 {
+  transform: translateZ(3.5px);
+}
+
+.slice2 {
+  transform: translateZ(0px);
+}
+
+.slice3 {
+  transform: translateZ(-3.5px);
+}
+
+/* Leaf faces hold backdrop-filter (never on preserve-3d parents) */
+.faceFront,
+.faceBack {
+  --gx: 50%;
+  --gy: 35%;
+  position: relative;
+  border-radius: 19px;
+  border: 1.5px solid rgba(255, 255, 255, 0.85);
+  background:
+    radial-gradient(
+      260px circle at var(--gx) var(--gy),
+      rgba(255, 255, 255, 0.65) 0%,
+      rgba(255, 255, 255, 0) 70%
+    ),
+    linear-gradient(
+      155deg,
+      rgba(255, 255, 255, 0.72) 0%,
+      rgba(255, 255, 255, 0.5) 58%,
+      rgba(235, 248, 255, 0.58) 100%
+    );
+  backdrop-filter: blur(12px) saturate(1.18);
+  -webkit-backdrop-filter: blur(12px) saturate(1.18);
+  box-shadow:
+    inset 0 1px 1px rgba(255, 255, 255, 0.96),
+    inset 0 -1px 2px rgba(14, 43, 69, 0.08),
+    0 2px 6px rgba(14, 43, 69, 0.08);
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+}
+
+.faceFront {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  min-height: 128px;
+  padding: 28px 20px 18px;
+  transform: translateZ(7px);
+}
+
+.faceBack {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 4px;
+  padding: 25px 20px 16px;
+  transform: rotateY(180deg) translateZ(7px);
+  background:
+    radial-gradient(
+      260px circle at var(--gx) var(--gy),
+      rgba(255, 255, 255, 0.6) 0%,
+      rgba(255, 255, 255, 0) 70%
+    ),
+    linear-gradient(
+      155deg,
+      rgba(244, 251, 255, 0.9) 0%,
+      rgba(220, 240, 253, 0.82) 100%
+    );
+}
+
+.frontMain {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+  min-width: 0;
+}
+
+.stepCol {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding-top: 2px;
+  flex-shrink: 0;
+}
+
+.causalStep {
+  font-family: var(--font-mono);
+  font-size: 0.74rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: rgba(14, 43, 69, 0.62);
+}
+
+.stageDot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.8);
+}
+
+.frontText {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.cardTitle {
+  font-family: var(--font-display);
+  font-size: 1rem;
+  font-weight: 700;
+  line-height: 1.2;
+  color: #0e2b45;
+}
+
+.cardSubtitle {
+  font-size: 0.84rem;
+  line-height: 1.38;
+  color: rgba(14, 43, 69, 0.78);
+}
+
+.flipHint {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  border: 1px solid rgba(14, 43, 69, 0.16);
+  background: rgba(255, 255, 255, 0.56);
+  color: rgba(14, 43, 69, 0.62);
+  font-size: 0.78rem;
+  transition:
+    transform 200ms var(--ease-snappy),
+    background-color 200ms var(--ease-snappy),
+    color 200ms var(--ease-snappy);
+}
+
+.cardPivot:hover .flipHint {
+  transform: rotate(24deg) scale(1.06);
+  background: rgba(14, 43, 69, 0.9);
+  color: #e6f5fe;
+}
+
+.backHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.backLabel {
+  font-family: var(--font-mono);
+  font-size: 0.66rem;
+  font-weight: 700;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  color: rgba(14, 43, 69, 0.65);
+}
+
+.backBadge {
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-family: var(--font-mono);
+  font-size: 0.64rem;
+  font-weight: 700;
+  color: #ffffff;
+}
+
+.backSignal {
+  margin: 0;
+  font-size: 0.79rem;
+  line-height: 1.38;
+  color: #0e2b45;
+  font-weight: 500;
+}
+
+.backCode {
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+  color: rgba(14, 43, 69, 0.72);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Raised metallic grommet eyelets sitting on each card's top rope points */
+.eyelet {
+  position: absolute;
+  top: 6px;
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  background:
+    radial-gradient(circle at 38% 32%, #ffffff 0%, #c6d7e5 38%, #1e4263 85%, #0e2b45 100%);
+  box-shadow:
+    inset 0 0 0 3px #b7e2fb,
+    0 2px 3px rgba(14, 43, 69, 0.25);
+  border: 1.5px solid rgba(14, 43, 69, 0.75);
+  pointer-events: none;
+  z-index: 4;
+}
+
+.eyeletLeft {
+  left: calc(8% - 6.5px);
+}
+
+.eyeletRight {
+  right: calc(8% - 6.5px);
+}
+
+/* Bottom interactive hint pill */
+.hintBar {
+  position: relative;
+  z-index: 5;
+  margin: 40px auto 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 14px;
+  border-radius: 999px;
+  border: 1px solid rgba(14, 43, 69, 0.2);
+  background: rgba(255, 255, 255, 0.56);
+  backdrop-filter: blur(6px);
+  font-family: var(--font-mono);
+  font-size: 0.68rem;
+  font-weight: 500;
+  letter-spacing: 0.03em;
+  color: rgba(14, 43, 69, 0.78);
+  text-align: center;
+  white-space: nowrap;
+}
+
+.hintWrap {
+  display: flex;
+  justify-content: center;
+}
+
+@media (max-width: 520px) {
+  .board {
+    padding: 46px 6px 10px;
+  }
+
+  .faceFront {
+    min-height: 128px;
+    padding: 26px 14px 14px;
+    gap: 10px;
+  }
+
+  .faceBack {
+    padding: 24px 14px 12px;
+  }
+
+  .cardTitle {
+    font-size: 0.94rem;
+  }
+
+  .cardSubtitle {
+    font-size: 0.8rem;
+  }
+
+  .backSignal {
+    font-size: 0.74rem;
+  }
+
+  .hintBar {
+    font-size: 0.64rem;
+    white-space: normal;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cardFlipper {
+    transition: none;
+  }
+
+  .flipHint {
+    transition: none;
+  }
+}

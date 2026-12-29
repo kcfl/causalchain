@@ -32,6 +32,7 @@ from app.schemas import (
     SafetyBoundary,
     ToolCallRecord,
     build_observed_findings,
+    derive_expected_outcome,
     validate_report_draft,
     validate_tracking_id,
 )
@@ -320,7 +321,7 @@ class TrackingInvestigator:
             remaining = _remaining_seconds(deadline)
             reply = await client.complete(
                 messages,
-                [GET_TRACKING_EVIDENCE_TOOL_SPEC],
+                [] if evidence_records else [GET_TRACKING_EVIDENCE_TOOL_SPEC],
                 timeout_override=remaining,
             )
             if not reply.tool_calls:
@@ -378,6 +379,20 @@ class TrackingInvestigator:
                         "content": json.dumps(record.model_dump(mode="json")),
                     }
                 )
+            # Use the same evidence rules as validation. Keep examples and the
+            # incoming alert from overriding the actual current snapshot.
+            outcome, stage, _ = derive_expected_outcome(evidence_records)
+            messages.append(
+                {
+                    "role": "user",
+                    "content": (
+                        "Return the final JSON report now. The server evaluated this snapshot: "
+                        f"outcome={outcome}, last_observed_stage={stage}. "
+                        "Use those exact values. Cite the tool result for each finding. "
+                        "Use the actual scan numbers. Example values are never evidence."
+                    ),
+                }
+            )
         else:
             raise InvalidModelOutputError("max_tool_rounds_exceeded")
 
